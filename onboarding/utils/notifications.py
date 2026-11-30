@@ -11,6 +11,36 @@ from django.conf import settings
 
 FRONTEND_URL = getattr(settings,"FRONTEND_URL")
 
+
+def format_notification_text(template_str: str, **kwargs) -> str:
+    """
+    Safely format SMS/WhatsApp messages, gracefully resolving nested attributes
+    (e.g., candidate.job.department.name) without raising AttributeError if any
+    intermediate relationship is None.
+    """
+    if not template_str:
+        return ""
+    try:
+        return template_str.format(**kwargs)
+    except Exception:
+        class _SafeWrapper:
+            def __init__(self, target):
+                self._target = target
+            def __getattr__(self, name):
+                if self._target is None:
+                    return _SafeWrapper(None)
+                val = getattr(self._target, name, None)
+                if val is None or not isinstance(val, (str, int, float, bool)):
+                    return _SafeWrapper(val)
+                return val
+            def __str__(self):
+                return str(self._target) if self._target is not None else ""
+        safe_kwargs = {k: _SafeWrapper(v) if not isinstance(v, (str, int, float, bool)) else v for k, v in kwargs.items()}
+        try:
+            return template_str.format(**safe_kwargs)
+        except Exception:
+            return template_str
+
 # ----------------------------------------------------------------------
 # Mapping: stage → notification configuration
 # ----------------------------------------------------------------------
@@ -287,7 +317,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear {candidate.candidate_name},
 Congratulations! 🎉
 
-We are pleased to inform you that you have been selected for the position of *{candidate.job.mrf.designation.name}* at Knowcraft Analytics after successfully completing all interview rounds.
+We are pleased to inform you that you have been selected for the position of *{candidate.job.designation.name}* ({candidate.job.department.name}) at Knowcraft Analytics after successfully completing all interview rounds.
 
 Our team was impressed with your skills and performance, and we look forward to having you onboard.
 
@@ -313,7 +343,7 @@ Knowcraft Analytics Private Limited""",
             "subject": "Profile Approved - Next Steps",
             "text": "Your profile has been officially approved. Our HR team will now prepare your offer letter.",
         },
-        "sms": "Your profile has been approved. Offer letter preparation has started.",
+        "sms": "Your profile has been approved for the position of *{candidate.job.designation.name}* ({candidate.job.department.name}). Offer letter preparation has started.",
         "log": "Approval confirmation sent to {candidate.candidate_email}",
     },
     "approval_rejected": {
@@ -492,7 +522,7 @@ Knowcraft Analytics Private Limited""",
 
 Greetings from Knowcraft Analytics!
 
-Congratulations on your selection. We are excited to move forward with your onboarding process.
+Congratulations on your selection for the position of *{candidate.job.designation.name}* ({candidate.job.department.name}). We are excited to move forward with your onboarding process.
 
 To proceed, please upload the required documents using the link below:
 {FRONTEND_URL}/api/application/documents/upload/{candidate.id}
@@ -600,7 +630,7 @@ Knowcraft Analytics Private Limited""",
         },
         "sms": """Dear {candidate.candidate_name},
 
-We are pleased to inform you that your joining process has been initiated.
+We are pleased to inform you that your joining process has been initiated for the position of *{candidate.job.designation.name}* ({candidate.job.department.name}).
 
 Our HR team will share further details and next steps with you shortly.
 
@@ -624,7 +654,7 @@ Knowcraft Analytics Private Limited""",
             "subject": "Welcome to Knowcraft Analytics!",
             "text": "Congratulations! You have successfully joined Knowcraft Analytics. We look forward to your valuable contribution.",
         },
-        "sms": "Welcome to Knowcraft Analytics! Congratulations on joining the team.",
+        "sms": "Welcome to Knowcraft Analytics! Congratulations on joining the team as *{candidate.job.designation.name}* ({candidate.job.department.name}).",
         "log": "Joining confirmation sent to {candidate.candidate_email}",
     },
 
@@ -700,7 +730,7 @@ Knowcraft Analytics Private Limited""",
             ),
         },
         "sms": (
-            "Dear {candidate.candidate_name}, your joining date at Knowcraft Analytics is just 2 days away! "
+            "Dear {candidate.candidate_name}, your joining date at Knowcraft Analytics for the position of {candidate.job.designation.name} ({candidate.job.department.name}) is just 2 days away! "
             "Please carry all original documents. We look forward to seeing you."
         ),
         "log": "Pre-joining welcome sent to {candidate.candidate_email}",
@@ -817,7 +847,7 @@ Knowcraft Analytics Private Limited""",
             "subject": "Welcome to Knowcraft Analytics!",
             "text": "Welcome to Knowcraft Analytics! We are delighted to have you join our team and look forward to the knowledge, skills, and enthusiasm you will bring to the organization.",
         },
-        "sms": "Welcome to Knowcraft Analytics! We are delighted to have you join our team.",
+        "sms": "Welcome to Knowcraft Analytics! We are delighted to have you join our team as {candidate.job.designation.name} ({candidate.job.department.name}).",
         "log": "Welcome WFO email sent to {candidate.candidate_email}",
     },
     "welcome_wfh": {
@@ -825,7 +855,7 @@ Knowcraft Analytics Private Limited""",
             "subject": "Welcome to Knowcraft Analytics!",
             "text": "A very warm welcome to Knowcraft Analytics! We are excited to have you join our team and look forward to supporting you as you begin your journey with us in a remote work setup.",
         },
-        "sms": "A very warm welcome to Knowcraft Analytics! We are excited to have you join our team remotely.",
+        "sms": "A very warm welcome to Knowcraft Analytics! We are excited to have you join our team as {candidate.job.designation.name} ({candidate.job.department.name}) remotely.",
         "log": "Welcome WFH email sent to {candidate.candidate_email}",
     },
     "document_signoff": {
@@ -1096,18 +1126,18 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
     
     if sms_text and getattr(candidate, "candidate_phone", None):
         try:
-            sms_text = sms_text.format(candidate=candidate,FRONTEND_URL=FRONTEND_URL)
-            send_text(candidate.candidate_phone, sms_text)
+            formatted_sms_text = format_notification_text(sms_text, candidate=candidate, FRONTEND_URL=FRONTEND_URL)
+            send_text(candidate.candidate_phone, formatted_sms_text)
         except Exception as exc:
-            logger.exception("SMS failed for %s (stage=%s): %s", candidate.phone, stage, exc)
+            logger.exception("SMS failed for %s (stage=%s): %s", getattr(candidate, "candidate_phone", "unknown"), stage, exc)
             success = False
 
     # ---------- LOG ----------
     log_msg = cfg.get("log")
     if log_msg:
         try:
-            # Allow simple {candidate.attr} placeholders
-            formatted = log_msg.format(candidate=candidate)
+            # Use safe formatter to handle mocks/SimpleNamespace missing attrs (e.g. no candidate_email)
+            formatted = format_notification_text(log_msg, candidate=candidate)
             logger.info(formatted)
         except Exception as exc:
             logger.exception("Log formatting failed: %s", exc)
@@ -1170,6 +1200,7 @@ NOTIFY_INTERNAL_MAP = {
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} has been shortlisted.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next steps in the hiring process.
 
@@ -1184,6 +1215,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} has successfully cleared the HR round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next stage of the hiring process.
 
@@ -1198,6 +1230,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} has successfully cleared the Technical round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next stage.
 
@@ -1212,6 +1245,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} has successfully cleared the Case Study round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next stage.
 
@@ -1226,6 +1260,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected following the HR interview round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Warm Regards,
 Team – HR
@@ -1238,6 +1273,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected following the Technical interview round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Warm Regards,
 Team – HR
@@ -1250,6 +1286,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected following the Case Study interview round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Warm Regards,
 Team – HR
@@ -1262,6 +1299,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected following the Final interview round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Warm Regards,
 Team – HR
@@ -1271,7 +1309,7 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["interviewer"],
         "subject": "Interview Pending (Management / Client)",
         "body": "The candidate is ready for management/client interview scheduling.",
-        "sms": "Management/client interview pending for assigned candidate.",
+        "sms": "Management/client interview pending for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "interview_next_management_client": {
         "receivers": ["interviewer", "hr"],
@@ -1280,6 +1318,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} has successfully cleared the Final round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next stage.
 
@@ -1294,6 +1333,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected following the Management / Client interview round.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Warm Regards,
 Team – HR
@@ -1303,13 +1343,13 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["department_head"],
         "subject": "Approval Required for Candidate",
         "body": "Candidate is pending managerial approval.",
-        "sms": "Candidate approval required.",
+        "sms": "Candidate approval required for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "approved": {
         "receivers": ["hr",'referral'],
         "subject": "Candidate Approved",
         "body": "Candidate has been approved. Move to next steps.",
-        "sms": "Candidate approved.",
+        "sms": "Candidate {candidate.candidate_name} approved (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "approval_rejected": {
         "receivers": ["hr"],
@@ -1318,6 +1358,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear HR Team,
 
 The candidate {candidate.candidate_name} was not approved during the approval stage.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please take the necessary action to close the process.
 
@@ -1359,7 +1400,7 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["hr"],
         "subject": "Offer Letter Pending",
         "body": "Prepare and send the offer letter to the candidate.",
-        "sms": "Offer letter preparation pending.",
+        "sms": "Offer letter preparation pending for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "offer_accepted": {
         "receivers": ["hr"],
@@ -1367,7 +1408,8 @@ Knowcraft Analytics Private Limited""",
         "body": "Candidate has accepted the offer.",
         "sms": """Dear {reciever_name},
 
-This is to inform you that {candidate.candidate_name} has formally accepted the offer for the position of {candidate.job.mrf.designation.name}.
+This is to inform you that {candidate.candidate_name} has formally accepted the offer for the position of {candidate.job.designation.name}.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the next onboarding steps.
 
@@ -1383,7 +1425,8 @@ Knowcraft Analytics Private Limited""",
         "body": "Candidate has rejected the offer.",
         "sms": """Dear {reciever_name},
 
-This is to inform you that {candidate.candidate_name} has declined the offer for the position of {candidate.job.mrf.designation.name}.
+This is to inform you that {candidate.candidate_name} has declined the offer for the position of {candidate.job.designation.name}.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 Please proceed with the necessary updates and further hiring actions.
 
@@ -1406,6 +1449,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear {reciever_name},
 
 This is to inform you that the candidate *{candidate.candidate_name}* has successfully uploaded all the required documents.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 You may review the documents and proceed with the next steps of evaluation and onboarding.
 
@@ -1419,7 +1463,7 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["hr", "internal_team", "admin", "department_head"],
         "subject": "Joining Pending",
         "body": "Candidate is pending joining. Prepare required steps.",
-        "sms": "Candidate joining pending.",
+        "sms": "Candidate {candidate.candidate_name} joining pending (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "joining_poned": {
         "receivers": ["hr", "department_head"],
@@ -1427,7 +1471,8 @@ Knowcraft Analytics Private Limited""",
         "body": "Candidate has postponed the joining date.",
         "sms": """Dear {reciever_name},
 
-This is to inform you that {candidate.candidate_name} has not joined on the scheduled joining date for the position of {candidate.job.mrf.designation.name}.
+This is to inform you that {candidate.candidate_name} has not joined on the scheduled joining date for the position of {candidate.job.designation.name}.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 The joining has been postponed. Kindly review and advise on the next course of action.
 
@@ -1464,6 +1509,7 @@ Knowcraft Analytics Private Limited""",
         "sms": """Dear Team,
 
 The candidate {candidate.candidate_name} has been rejected.
+Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}
 
 This concludes the hiring process for this profile.
 
@@ -1479,73 +1525,73 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["hr"],
         "subject": "Action Required: Onboarding Initiation Pending",
         "body": "The onboarding initiation form for {candidate.candidate_name} is pending. Please fill it immediately to start the onboarding task sequence.",
-        "sms": "Onboarding initiation pending for {candidate.candidate_name}. Please fill it ASAP.",
+        "sms": "Onboarding initiation pending for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}). Please fill it ASAP.",
     },
     "missing_work_email_reminder": {
         "receivers": ["hr", "it_team"],
         "subject": "Action Required: Work Email Missing for Joiner",
         "body": "The work email for {candidate.candidate_name} has not been updated in the system yet. Post-joining emails and onboarding tasks are currently halted. Please update the work email immediately.",
-        "sms": "Work email missing for {candidate.candidate_name}. Post-joining emails halted. Please update ASAP.",
+        "sms": "Work email missing for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}). Post-joining emails halted. Please update ASAP.",
     },
     "doj_minus_15_it_team": {
         "receivers": ["it_team", "admin"],
         "subject": "Upcoming Joiner - IT Procurement Reminder ({candidate.joining_date})",
         "body": "Candidate {candidate.candidate_name} is joining on {candidate.joining_date}. Please ensure laptop procurement and account setup via ManageEngine.",
-        "sms": "Upcoming joiner {candidate.candidate_name} on {candidate.joining_date} - prepare IT assets.",
+        "sms": "Upcoming joiner {candidate.candidate_name} on {candidate.joining_date} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}) - prepare IT assets.",
     },
     "doj_minus_7_hod": {
         "receivers": ["department_head"],
         "subject": "Upcoming Team Member Joining (7 Days)",
         "body": "New team member {candidate.candidate_name} joining your department in 7 days. Please prepare for onboarding.",
-        "sms": "New joiner {candidate.candidate_name} for your team in 7 days.",
+        "sms": "New joiner {candidate.candidate_name} for your team in 7 days (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "doj_minus_7_admin": {
         "receivers": ["admin"],
         "subject": "New Office Joiner Preparations (7 Days)",
         "body": "Candidate {candidate.candidate_name} (office joiner) arriving in 7 days. Please arrange seating and access card.",
-        "sms": "Office joiner preparations required for {candidate.candidate_name}.",
+        "sms": "Office joiner preparations required for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "hod_assignment_reminder": {
         "receivers": ["hr", "hr_manager"],
         "subject": "Action Required: Head of Department Not Assigned – {candidate.candidate_name}",
         "body": "The Head of Department (HOD) has not been assigned for {candidate.candidate_name}. Please assign the HOD in HRMS so that the correct person receives onboarding notifications (30-day surveys, escalation alerts).",
-        "sms": "Action required: Please assign HOD for {candidate.candidate_name} in HRMS.",
+        "sms": "Action required: Please assign HOD for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}) in HRMS.",
     },
     "reporting_manager_assignment_reminder": {
         "receivers": ["hr", "hr_manager"],
         "subject": "Action Required: Reporting Manager Not Assigned – {candidate.candidate_name}",
         "body": "A Reporting Manager has not been assigned for {candidate.candidate_name}. Please assign the Reporting Manager in HRMS so the correct person receives onboarding communications and can review ZingHR requests.",
-        "sms": "Action required: Please assign a Reporting Manager for {candidate.candidate_name} in HRMS.",
+        "sms": "Action required: Please assign a Reporting Manager for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}) in HRMS.",
     },
     "bgv_escalation": {
         "receivers": ["hr", "admin"],
         "subject": "ESCALATION: BGV Pending Beyond 7 Days",
         "body": "BGV for candidate {candidate.candidate_name} is still pending 7+ days post-joining. Please review and resolve immediately.",
-        "sms": "BGV ESCALATION for {candidate.candidate_name} - action required.",
+        "sms": "BGV ESCALATION for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}) - action required.",
     },
     "satisfaction_survey_hod_junior": {
         "receivers": ["department_head"],
         "subject": "30-Day HOD Satisfaction Survey – Action Required",
         "body": "Please complete the 30-day HOD satisfaction survey for {candidate.candidate_name} using the link in your email.",
-        "sms": "Please complete the 30-day HOD survey for new joiner {candidate.candidate_name}.",
+        "sms": "Please complete the 30-day HOD survey for new joiner {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "satisfaction_survey_hod_senior": {
         "receivers": ["department_head"],
         "subject": "30-Day HOD Satisfaction Survey (Senior) – Action Required",
         "body": "Please complete the 30-day HOD satisfaction survey (senior level) for {candidate.candidate_name} using the link in your email.",
-        "sms": "Please complete the 30-day HOD senior survey for new joiner {candidate.candidate_name}.",
+        "sms": "Please complete the 30-day HOD senior survey for new joiner {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "schedule_checkin_call_reminder": {
         "receivers": ["hr", "department_head"],
         "subject": "Action Required: Schedule 45-Day Check-In Call",
         "body": "Please schedule the 45-day check-in call with {candidate.candidate_name} via Microsoft Teams and update the HRMS flag.",
-        "sms": "Schedule 45-day check-in for {candidate.candidate_name}.",
+        "sms": "Schedule 45-day check-in for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "schedule_final_review_reminder": {
         "receivers": ["hr", "department_head"],
         "subject": "Action Required: Schedule 90-Day Final Review",
         "body": "Please schedule the 90-day final review call with {candidate.candidate_name}. Mark as complete in HRMS to close onboarding.",
-        "sms": "Schedule 90-day final review for {candidate.candidate_name}.",
+        "sms": "Schedule 90-day final review for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "d45_call_not_scheduled_escalation": {
         "receivers": ["hr", "admin"],
@@ -1555,7 +1601,7 @@ Knowcraft Analytics Private Limited""",
             "for {candidate.candidate_name}, but the call has not been scheduled yet. "
             "Please take immediate action."
         ),
-        "sms": "Escalation: D45 call not scheduled after 5 reminders for {candidate.candidate_name}.",
+        "sms": "Escalation: D45 call not scheduled after 5 reminders for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "d90_call_not_scheduled_escalation": {
         "receivers": ["hr", "admin"],
@@ -1565,31 +1611,31 @@ Knowcraft Analytics Private Limited""",
             "for {candidate.candidate_name}, but the call has not been scheduled yet. "
             "Please take immediate action."
         ),
-        "sms": "Escalation: D90 call not scheduled after 5 reminders for {candidate.candidate_name}.",
+        "sms": "Escalation: D90 call not scheduled after 5 reminders for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "buddy_assigned": {
         "receivers": ["hr", "department_head"],
         "subject": "Buddy Program | New Joiner Buddy Assignment",
         "body": "Buddies have been assigned to {candidate.candidate_name}. Please ensure they connect within first week.",
-        "sms": "Buddies assigned for new joiner {candidate.candidate_name}.",
+        "sms": "Buddies assigned for new joiner {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "work_email_reminder": {
         "receivers": ["hr", "admin", "department_head"],
         "subject": "Action Required: Work Email Not Set for New Joiner",
         "body": "The work email for {candidate.candidate_name} has not been configured yet. Please set it up in the HRMS to enable document signing and survey delivery.",
-        "sms": "Work email missing for {candidate.candidate_name}. Please set it up in HRMS.",
+        "sms": "Work email missing for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}). Please set it up in HRMS.",
     },
     "it_team_ticket_created": {
         "receivers": ["it_team", "admin"],
         "subject": "New Onboarding IT Ticket Created",
         "body": "IT ticket {candidate.it_ticket_ref} created for onboarding of {candidate.candidate_name}. Please monitor and complete setup.",
-        "sms": "New IT onboarding ticket created for {candidate.candidate_name}.",
+        "sms": "New IT onboarding ticket created for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "it_ticket_close_request": {
         "receivers": ["it_team"],
         "subject": "Action Required: Close Onboarding IT Ticket for {candidate.candidate_name}",
         "body": "The 90-day onboarding period for {candidate.candidate_name} is complete. Please close their onboarding IT ticket.",
-        "sms": "Please close the onboarding IT ticket for {candidate.candidate_name}.",
+        "sms": "Please close the onboarding IT ticket for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
 }
 
@@ -2007,7 +2053,8 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
         # =========================
         if to_phones:
             for phone in to_phones:
-                sms_text = base_sms_text.format(
+                sms_text = format_notification_text(
+                    base_sms_text,
                     reciever_name="User",
                     candidate=candidate,
                     FRONTEND_URL=FRONTEND_URL
@@ -2087,6 +2134,7 @@ def candidate_feedback_reminder_task(feedback_id: str = None):
     """
     from dashboard.models import CandidateExperienceFeedback
     from django.utils import timezone
+    from datetime import timedelta
 
     now = timezone.now()
     if feedback_id:
