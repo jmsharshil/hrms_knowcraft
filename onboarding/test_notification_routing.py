@@ -6,8 +6,10 @@ from django.test import SimpleTestCase
 from onboarding.utils.notifications import (
     NOTIFY_INTERNAL_MAP,
     resolve_internal_emails,
+    format_notification_text,
 )
 from onboarding.utils.onboarding_tasks import _send_manager_assignment_reminders
+
 from onboarding.utils.templates import NOTIFY_INTERNAL_HTML_TEMPLATES
 
 
@@ -231,3 +233,62 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
             mock_days.return_value = 0
             run_onboarding_check_for_candidate(candidate)
             mock_reminders.assert_called_once_with(candidate)
+
+    def test_safe_format_notification_text_handles_none_relationships(self):
+        """Test the _SafeWrapper added in notifications.py refactor to prevent
+        AttributeError on nested None values like candidate.job.department.name.
+        This covers the variable rendering issues for new notifications (selected,
+        approved, welcome_joining, post-joining surveys, etc.).
+        """
+        # Partial candidate with None intermediates (common in early stages or bad data)
+        candidate = SimpleNamespace(
+            candidate_name="Test Candidate",
+            candidate_email="test@example.com",
+            job=SimpleNamespace(
+                department=None,
+                designation=None,
+                is_private=False,
+            ),
+        )
+
+        template = (
+            "Hello {candidate.candidate_name}. "
+            "Dept: {candidate.job.department.name}. "
+            "Position: {candidate.job.designation.name}."
+        )
+        result = format_notification_text(template, candidate=candidate)
+        self.assertEqual(
+            result,
+            "Hello Test Candidate. Dept: . Position: .",
+            "Should gracefully render empty strings for None nested attrs",
+        )
+
+        # Test with job=None entirely (edge case)
+        candidate.job = None
+        result = format_notification_text(template, candidate=candidate)
+        self.assertEqual(
+            result,
+            "Hello Test Candidate. Dept: . Position: .",
+            "Should handle job=None without error",
+        )
+
+        # Test with full data
+        candidate.job = SimpleNamespace(
+            department=SimpleNamespace(name="Engineering"),
+            designation=SimpleNamespace(name="Senior Developer"),
+            is_private=False,
+        )
+        result = format_notification_text(template, candidate=candidate)
+        self.assertEqual(
+            result,
+            "Hello Test Candidate. Dept: Engineering. Position: Senior Developer.",
+        )
+
+        # Test with invalid nested path: _SafeWrapper renders unknown attrs as empty string (no crash)
+        # This is the graceful behavior introduced by the refactor.
+        bad_template = "{candidate.nonexistent.deep.nested}"
+        result = format_notification_text(bad_template, candidate=candidate)
+        self.assertEqual(
+            result, "",
+            "Invalid nested paths should render as empty string via SafeWrapper (no exception)",
+        )
