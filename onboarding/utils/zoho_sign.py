@@ -271,21 +271,26 @@ def download_completed_sign_document(document_task):
 #         "sent": sent_response
 #     }
 
+# ======================================================================
+# [LEGACY] Legacy Offer Letter Helpers (Kept for backward compatibility)
+# ======================================================================
+
 def build_offer_prefill(candidate):
+    """[LEGACY] Original offer prefill dictionary."""
     annexure = candidate.salary_annexure
 
     return {
         "field_text_data": {
             # Candidate Info
             "CandidateName": candidate.candidate_name,
-            "CandidateAddress": candidate.address or "",
+            "CandidateAddress": getattr(candidate, "address", "") or "",
             "Designation": annexure.designation,
             "Department": candidate.job.mrf.department.name,
             "Location": candidate.job.mrf.location,
             "CTC": str(annexure.ctc_annual),
 
             # Annexure A
-            "DateOfJoining": str(candidate.date_of_joining),
+            "DateOfJoining": str(getattr(candidate, "date_of_joining", getattr(candidate, "joining_date", ""))),
             "ProbationPeriod": "3 Months",
             "NoticePeriodProbation": "15 Days",
             "NoticePeriodConfirmation": "30 Days",
@@ -326,11 +331,12 @@ def build_offer_prefill(candidate):
 
         "field_date_data": {
             "OfferDate": str(candidate.created_at.date()),
-            "JoiningDate": str(candidate.date_of_joining),
+            "JoiningDate": str(getattr(candidate, "date_of_joining", getattr(candidate, "joining_date", ""))),
         }
     }
 
 def send_offer_letter_autofill(template_id, candidate):
+    """[LEGACY] Original template-based offer letter sender."""
     access_token = get_access_token()
 
     url = f"https://sign.zoho.in/api/v1/templates/{template_id}/createdocument"
@@ -350,7 +356,7 @@ def send_offer_letter_autofill(template_id, candidate):
                     {
                         "role": "candidate",
                         "recipient_name": candidate.candidate_name,
-                        "recipient_email": candidate.email,
+                        "recipient_email": getattr(candidate, "email", getattr(candidate, "candidate_email", "")),
                         "action_type": "SIGN"
                     }
                 ],
@@ -367,7 +373,6 @@ def send_offer_letter_autofill(template_id, candidate):
     data = resp.json()
 
     request_id = data["requests"]["request_id"]
-    # Get the first document_id if available
     document_ids = data["requests"].get("document_ids", [])
     document_id = document_ids[0].get("document_id") if document_ids else None
 
@@ -381,6 +386,788 @@ def send_offer_letter_autofill(template_id, candidate):
     )
 
     return data
+
+
+# ======================================================================
+# [V2 WORKFLOW] Auto-Generated Salary Annexure & Offer Letter
+# Follows Workflow V2.xlsx, ANNEXURE.pdf, and Offer Letter - Archit Jindal.pdf
+# ======================================================================
+
+def _format_num_v2(val):
+    if val is None:
+        return "0"
+    try:
+        return f"{int(round(float(val))):,}"
+    except (ValueError, TypeError):
+        return str(val)
+
+def build_salary_annexure_v2_prefill(candidate, annexure=None):
+    """
+    [V2 WORKFLOW] Builds prefill field dictionary for Zoho Sign Salary Annexure template matching ANNEXURE.pdf.
+    """
+    if annexure is None:
+        annexure = getattr(candidate, "salary_annexure", None)
+
+    candidate_name = getattr(candidate, "candidate_name", "Candidate")
+    designation = (annexure.designation if annexure and annexure.designation else None) or (
+        candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate"
+    )
+    department = ""
+    try:
+        department = candidate.job.department.name
+    except Exception:
+        pass
+
+    effective_from = str(getattr(annexure, "effective_from", None) or candidate.joining_date or timezone.now().date())
+
+    basic_m = float(annexure.basic_da or 0) if annexure else 0
+    basic_a = basic_m * 12
+
+    fbp_m = float(annexure.basket_allowances or 0) if annexure else 0
+    fbp_a = fbp_m * 12
+
+    gross_fixed_m = float(annexure.gross_monthly or (basic_m + fbp_m)) if annexure else 0
+    gross_fixed_a = gross_fixed_m * 12
+
+    emp_pf_m = float(annexure.employer_pf or 0) if annexure else 0
+    emp_pf_a = emp_pf_m * 12
+
+    emp_esic_m = float(annexure.employer_esic or 0) if annexure else 0
+    emp_esic_a = emp_esic_m * 12
+
+    stat_total_m = emp_pf_m + emp_esic_m
+    stat_total_a = stat_total_m * 12
+
+    total_fixed_m = gross_fixed_m + stat_total_m
+    total_fixed_a = total_fixed_m * 12
+
+    ins_m = float(annexure.employer_insurance or 0) if annexure else 0
+    ins_a = ins_m * 12
+
+    var_m = float(annexure.employer_variable_component or 0) if annexure else 0
+    var_a = var_m * 12
+
+    grat_m = float(annexure.employer_gratuity or 0) if annexure else 0
+    grat_a = grat_m * 12
+
+    var_total_m = ins_m + var_m + grat_m
+    var_total_a = var_total_m * 12
+
+    ctc_a = float(annexure.ctc_annual or (total_fixed_a + var_total_a)) if annexure else 0
+    ctc_m = ctc_a / 12 if ctc_a else 0
+
+    hra_m = float(annexure.hra or 0) if annexure else 0
+    hra_a = hra_m * 12
+
+    child_edu_m = float(annexure.children_education_allowance or 0) if annexure else 0
+    child_edu_a = child_edu_m * 12
+
+    internet_m = float(annexure.telephone_internet_allowance or 0) if annexure else 0
+    internet_a = internet_m * 12
+
+    lta_m = float(annexure.leave_travel_allowance or 0) if annexure else 0
+    lta_a = lta_m * 12
+
+    meal_m = float(annexure.meals_allowance or 0) if annexure else 0
+    meal_a = meal_m * 12
+
+    conveyance_m = float(annexure.conveyance_allowance or 0) if annexure else 0
+    conveyance_a = conveyance_m * 12
+
+    self_edu_m = float(annexure.books_periodicals or annexure.special_allowance or 0) if annexure else 0
+    self_edu_a = self_edu_m * 12
+
+    total_fbp_m = hra_m + child_edu_m + internet_m + lta_m + meal_m + conveyance_m + self_edu_m
+    if total_fbp_m == 0:
+        total_fbp_m = fbp_m
+    total_fbp_a = total_fbp_m * 12
+
+    return {
+        "field_text_data": {
+            "EmployeeName": candidate_name,
+            "Designation": designation,
+            "Department": department,
+            "EffectiveFrom": effective_from,
+
+            # Section A Fixed Pay
+            "BasicSalaryMonthly": _format_num_v2(basic_m),
+            "BasicSalaryAnnual": _format_num_v2(basic_a),
+            "FBPMonthly": _format_num_v2(fbp_m),
+            "FBPAnnual": _format_num_v2(fbp_a),
+            "GrossFixedMonthly": _format_num_v2(gross_fixed_m),
+            "GrossFixedAnnual": _format_num_v2(gross_fixed_a),
+
+            # Section B Statutory Employer
+            "EmployerPFMonthly": _format_num_v2(emp_pf_m),
+            "EmployerPFAnnual": _format_num_v2(emp_pf_a),
+            "EmployerESICMonthly": _format_num_v2(emp_esic_m),
+            "EmployerESICAnnual": _format_num_v2(emp_esic_a),
+            "TotalStatutoryMonthly": _format_num_v2(stat_total_m),
+            "TotalStatutoryAnnual": _format_num_v2(stat_total_a),
+
+            # Section C Total Fixed
+            "TotalFixedMonthly": _format_num_v2(total_fixed_m),
+            "TotalFixedAnnual": _format_num_v2(total_fixed_a),
+
+            # Section D Variable Pay & Benefits
+            "InsuranceMonthly": _format_num_v2(ins_m),
+            "InsuranceAnnual": _format_num_v2(ins_a),
+            "VariablePayMonthly": _format_num_v2(var_m),
+            "VariablePayAnnual": _format_num_v2(var_a),
+            "GratuityMonthly": _format_num_v2(grat_m),
+            "GratuityAnnual": _format_num_v2(grat_a),
+            "TotalVariableMonthly": _format_num_v2(var_total_m),
+            "TotalVariableAnnual": _format_num_v2(var_total_a),
+
+            # Total CTC E
+            "CTCMonthly": _format_num_v2(ctc_m),
+            "CTCAnnual": _format_num_v2(ctc_a),
+
+            # Table I FBP
+            "HRAMonthly": _format_num_v2(hra_m),
+            "HRAAnnual": _format_num_v2(hra_a),
+            "ChildrenEducationMonthly": _format_num_v2(child_edu_m),
+            "ChildrenEducationAnnual": _format_num_v2(child_edu_a),
+            "InternetAllowanceMonthly": _format_num_v2(internet_m),
+            "InternetAllowanceAnnual": _format_num_v2(internet_a),
+            "LeaveTravelAllowanceMonthly": _format_num_v2(lta_m),
+            "LeaveTravelAllowanceAnnual": _format_num_v2(lta_a),
+            "MealCouponMonthly": _format_num_v2(meal_m),
+            "MealCouponAnnual": _format_num_v2(meal_a),
+            "ConveyanceAllowanceMonthly": _format_num_v2(conveyance_m),
+            "ConveyanceAllowanceAnnual": _format_num_v2(conveyance_a),
+            "SelfEducationMonthly": _format_num_v2(self_edu_m),
+            "SelfEducationAnnual": _format_num_v2(self_edu_a),
+            "TotalFBPMonthly": _format_num_v2(total_fbp_m),
+            "TotalFBPAnnual": _format_num_v2(total_fbp_a),
+        },
+        "field_date_data": {
+            "EffectiveFromDate": effective_from,
+        }
+    }
+
+build_salary_annexure_prefill = build_salary_annexure_v2_prefill
+
+
+_DEFAULT_BRANCH_ADDRESS = (
+    "14th Floor, 1410, West Wing, Venus Stratum, Jhansi Ki Rani, "
+    "B/H GSRTC Bus Stop, Nehrunagar, Ahmedabad, Gujarat, 380015, India"
+)
+
+_CITY_ALIASES = {
+    "gurgaon": "Gurugram",
+    "gurugram": "Gurugram",
+    "ahmedabad": "Ahmedabad",
+    "indore": "Indore",
+    "noida": "Noida",
+    "chicago": "Chicago",
+}
+
+
+def resolve_branch_location(candidate, branch_address_override=None):
+    """
+    Resolve `(city_display, branch_address)` for a candidate from MRF/Job location
+    matched against `slots.models.InterviewLocation`, honoring an explicit override.
+    """
+    import re
+    from slots.models import InterviewLocation
+
+    raw_loc = ""
+    try:
+        raw_loc = candidate.job.mrf.location or candidate.job.location or ""
+    except Exception:
+        raw_loc = ""
+
+    # Take first concrete city if comma-separated (e.g. "AHMEDABAD,INDORE")
+    tokens = [t.strip() for t in str(raw_loc).split(",") if t.strip()]
+    first_token = next((t for t in tokens if "anywhere" not in t.lower()), tokens[0] if tokens else "")
+    city_key = first_token.lower()
+    if not first_token or "anywhere" in city_key:
+        city_display = "Ahmedabad"
+    else:
+        city_display = _CITY_ALIASES.get(city_key, first_token.title())
+
+    override_clean = (branch_address_override or "").strip()
+    if override_clean:
+        return city_display, override_clean
+
+    # Look up active corporate office address in InterviewLocation
+    qs = InterviewLocation.objects.filter(is_active=True)
+    # Prefer official company rows ("Knowcraft Analytics Private Limited") over generic test rows
+    city_matches = qs.filter(city__iexact=city_display).order_by("-name", "-is_default", "created_at")
+    loc_obj = (
+        city_matches.filter(name__icontains="Knowcraft Analytics Private Limited").first()
+        or city_matches.first()
+        or qs.filter(is_default=True).first()
+    )
+
+    if loc_obj and loc_obj.full_address:
+        formatted = re.sub(r",\s*", ", ", loc_obj.full_address.strip())
+        return city_display, formatted
+
+    return city_display, _DEFAULT_BRANCH_ADDRESS
+
+
+def build_offer_letter_v2_prefill(
+    candidate,
+    annexure=None,
+    reconfirmed_joining_date=None,
+    branch_address=None,
+):
+    """
+    [V2 WORKFLOW] Builds prefill field dictionary for Zoho Sign Offer Letter template matching Offer Letter - Archit Jindal.pdf.
+    Includes Annexure A (probation rules: US Taxation: 6m, other: 3m; notice periods) and Annexure B breakdown.
+    """
+    if annexure is None:
+        annexure = getattr(candidate, "salary_annexure", None)
+
+    candidate_name = getattr(candidate, "candidate_name", "Candidate")
+    designation = (annexure.designation if annexure and annexure.designation else None) or (
+        candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate"
+    )
+
+    department = ""
+    try:
+        department = candidate.job.department.name
+    except Exception:
+        pass
+
+    location, resolved_branch_address = resolve_branch_location(candidate, branch_address)
+
+    # Address
+    address = ""
+    try:
+        onboarding_form = getattr(candidate, "onboarding_form", None)
+        if onboarding_form and onboarding_form.current_address:
+            address = onboarding_form.current_address.strip()
+    except Exception:
+        pass
+    if not address:
+        address = getattr(candidate, "location", None) or getattr(candidate, "address", "India")
+
+    # Dates
+    today_date = timezone.now().date()
+    today_str = today_date.strftime("%B %d, %Y")
+
+    joining_date_obj = reconfirmed_joining_date or candidate.joining_date or today_date
+    if isinstance(joining_date_obj, str):
+        try:
+            from datetime import datetime
+            joining_date_obj = datetime.strptime(joining_date_obj, "%Y-%m-%d").date()
+        except Exception:
+            pass
+    joining_date_str = joining_date_obj.strftime("%B %d, %Y") if hasattr(joining_date_obj, "strftime") else str(joining_date_obj)
+
+    # Probation rule from Workflow V2.xlsx:
+    # US Taxation Team: 6 months, Other departments: 3 months
+    dept_lower = department.lower()
+    if "taxation" in dept_lower or "tax" in dept_lower:
+        probation_period = "6 months"
+        probation_words = "six (6) months"
+    else:
+        probation_period = "3 months"
+        probation_words = "three (3) months"
+
+    from .pdf_maker import compute_offer_compensation
+
+    comp = compute_offer_compensation(annexure)
+    basic_m, basic_a = comp["basic_m"], comp["basic_a"]
+    hra_m, hra_a = comp["hra_m"], comp["hra_a"]
+    med_m, med_a = comp["med_m"], comp["med_a"]
+    lta_m, lta_a = comp["lta_m"], comp["lta_a"]
+    tel_m, tel_a = comp["tel_m"], comp["tel_a"]
+    books_m, books_a = comp["books_m"], comp["books_a"]
+    uniform_m, uniform_a = comp["uniform_m"], comp["uniform_a"]
+    driver_m, driver_a = comp["driver_m"], comp["driver_a"]
+    car_m, car_a = comp["car_m"], comp["car_a"]
+    meal_m, meal_a = comp["meal_m"], comp["meal_a"]
+    special_m, special_a = comp["special_m"], comp["special_a"]
+    child_edu_m, child_edu_a = comp["child_edu_m"], comp["child_edu_a"]
+    conveyance_m, conveyance_a = comp["conveyance_m"], comp["conveyance_a"]
+    basket_m, basket_a = comp["basket_m"], comp["basket_a"]
+    gross_m, gross_a = comp["gross_m"], comp["gross_a"]
+    emp_pf_m, emp_pf_a = comp["emp_pf_m"], comp["emp_pf_a"]
+    emp_ins_m, emp_ins_a = comp["emp_ins_m"], comp["emp_ins_a"]
+    emp_var_m, emp_var_a = comp["emp_var_m"], comp["emp_var_a"]
+    emp_grat_m, emp_grat_a = comp["emp_grat_m"], comp["emp_grat_a"]
+    emp_esic_m, emp_esic_a = comp["emp_esic_m"], comp["emp_esic_a"]
+    emp_total_m, emp_total_a = comp["emp_total_m"], comp["emp_total_a"]
+    ctc_m, ctc_a = comp["ctc_m"], comp["ctc_a"]
+    ee_pt_m, ee_pt_a = comp["ee_pt_m"], comp["ee_pt_a"]
+    ee_pf_m, ee_pf_a = comp["ee_pf_m"], comp["ee_pf_a"]
+    ee_esic_m, ee_esic_a = comp["ee_esic_m"], comp["ee_esic_a"]
+    ee_total_m, ee_total_a = comp["ee_total_m"], comp["ee_total_a"]
+    net_m, net_a = comp["net_m"], comp["net_a"]
+
+    # Combined designation + department as used in exported Zoho template
+    designation_department = f"{designation} ({department} team)" if department else designation
+
+    return {
+        "field_text_data": {
+            # Candidate Info — names match exported Zoho Offer Letter template
+            "CandidateName": candidate_name,
+            "CandidateAddress": address,
+            "Designation": designation,
+            "DesignationDepartment": designation_department,
+            "Department": department,
+            "department": department,  # lowercase field in exported template
+            "Location": location,
+            "BranchAddress": resolved_branch_address,
+            "CTC": _format_num_v2(ctc_a),
+            "OfferDate": today_str,
+            "JoiningDate": joining_date_str,
+            "DateOfJoining": joining_date_str,  # alias used in template
+
+            # Annexure A
+            "RegisteredOfficeAddress": resolved_branch_address,
+            "ProbationPeriod": probation_period,
+            "ProbationWords": probation_words,
+            "NoticePeriodProbation": "1 Month",
+            "NoticePeriodConfirmation": "2 Months",
+            "ReportingTime": "10:30 AM",
+
+            # Salary Annexure B - Monthly & Annual
+            "Basic_DA": _format_num_v2(basic_m),
+            "Basic_DA_Annual": _format_num_v2(basic_a),
+            "BasketAllowances": _format_num_v2(basket_m),
+            "BasketAllowances_Annual": _format_num_v2(basket_a),
+            "HRA": _format_num_v2(hra_m),
+            "HRA_Annual": _format_num_v2(hra_a),
+            "MedicalAllowance": _format_num_v2(med_m),
+            "MedicalAllowance_Annual": _format_num_v2(med_a),
+            "LeaveTravelAllowance": _format_num_v2(lta_m),
+            "LeaveTravelAllowance_Annual": _format_num_v2(lta_a),
+            "TelephoneAllowance": _format_num_v2(tel_m),
+            "TelephoneAllowance_Annual": _format_num_v2(tel_a),
+            "BooksPeriodicals": _format_num_v2(books_m),
+            "BooksPeriodicals_Annual": _format_num_v2(books_a),
+            "UniformAllowance": _format_num_v2(uniform_m),
+            "UniformAllowance_Annual": _format_num_v2(uniform_a),
+            "DriverSalary": _format_num_v2(driver_m),
+            "DriverSalary_Annual": _format_num_v2(driver_a),
+            "CarMaintenance": _format_num_v2(car_m),
+            "CarMaintenance_Annual": _format_num_v2(car_a),
+            "MealsAllowance": _format_num_v2(meal_m),
+            "MealsAllowance_Annual": _format_num_v2(meal_a),
+            "SpecialAllowance": _format_num_v2(special_m),
+            "SpecialAllowance_Annual": _format_num_v2(special_a),
+            "ChildrenEducation": _format_num_v2(child_edu_m),
+            "ChildrenEducation_Annual": _format_num_v2(child_edu_a),
+            "ConveyanceAllowance": _format_num_v2(conveyance_m),
+            "ConveyanceAllowance_Annual": _format_num_v2(conveyance_a),
+
+            "GrossMonthly": _format_num_v2(gross_m),
+            "GrossAnnual": _format_num_v2(gross_a),
+
+            "EmployerPF": _format_num_v2(emp_pf_m),
+            "EmployerPF_Annual": _format_num_v2(emp_pf_a),
+            "EmployerInsurance": _format_num_v2(emp_ins_m),
+            "EmployerInsurance_Annual": _format_num_v2(emp_ins_a),
+            "EmployerVariable": _format_num_v2(emp_var_m),
+            "EmployerVariable_Annual": _format_num_v2(emp_var_a),
+            "EmployerGratuity": _format_num_v2(emp_grat_m),
+            "EmployerGratuity_Annual": _format_num_v2(emp_grat_a),
+            "EmployerESIC": _format_num_v2(emp_esic_m),
+            "EmployerESIC_Annual": _format_num_v2(emp_esic_a),
+            "EmployerTotal": _format_num_v2(emp_total_m),
+            "EmployerTotal_Annual": _format_num_v2(emp_total_a),
+
+            "CTCMonthly": _format_num_v2(ctc_m),
+            "CTCAnnual": _format_num_v2(ctc_a),
+
+            "EmployeePT": _format_num_v2(ee_pt_m),
+            "EmployeePT_Annual": _format_num_v2(ee_pt_a),
+            "EmployeePF": _format_num_v2(ee_pf_m),
+            "EmployeePF_Annual": _format_num_v2(ee_pf_a),
+            "EmployeeESIC": _format_num_v2(ee_esic_m),
+            "EmployeeESIC_Annual": _format_num_v2(ee_esic_a),
+            "EmployeeTotal": _format_num_v2(ee_total_m),
+            "EmployeeTotal_Annual": _format_num_v2(ee_total_a),
+
+            "NetMonthly": _format_num_v2(net_m),
+            "NetAnnual": _format_num_v2(net_a),
+
+            "Notes": (annexure.notes or "") if annexure else "",
+        },
+        "field_date_data": {
+            # Zoho date fields expect YYYY-MM-DD
+            "OfferDate": today_date.isoformat() if hasattr(today_date, "isoformat") else str(today_date),
+            "JoiningDate": joining_date_obj.isoformat() if hasattr(joining_date_obj, "isoformat") else str(joining_date_obj),
+            "DateOfJoining": joining_date_obj.isoformat() if hasattr(joining_date_obj, "isoformat") else str(joining_date_obj),
+        }
+    }
+
+
+_ZOHO_DATE_FORMAT_MAP = {
+    "dd MMM yyyy": "%d %b %Y",
+    "MMM dd yyyy": "%b %d %Y",
+    "dd/MM/yyyy": "%d/%m/%Y",
+    "MM/dd/yyyy": "%m/%d/%Y",
+    "dd-MM-yyyy": "%d-%m-%Y",
+    "yyyy-MM-dd": "%Y-%m-%d",
+}
+
+
+def _format_zoho_date(raw_date, zoho_fmt):
+    """Format an ISO/date value into the Zoho template field's expected date_format."""
+    from datetime import datetime
+
+    if hasattr(raw_date, "strftime"):
+        dt = raw_date
+    else:
+        raw_str = str(raw_date or "").strip()
+        try:
+            dt = datetime.strptime(raw_str[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return raw_str
+    return dt.strftime(_ZOHO_DATE_FORMAT_MAP.get(zoho_fmt, "%d/%m/%Y"))
+
+
+def _norm_zoho_key(value):
+    """Normalize Unicode ligatures (e.g. 'OﬀerDate' -> 'OfferDate') for Zoho field lookup."""
+    import unicodedata
+    return unicodedata.normalize("NFKC", str(value or "")).strip()
+
+
+def _map_prefill_to_template_fields(tpl_data, prefill, label_fallbacks=None):
+    """
+    Map logical prefill keys onto each template field's actual `field_label`
+    (which Zoho Sign `createdocument` keys on) and format date fields per `date_format`.
+    """
+    doc_fields = tpl_data.get("document_fields", [])
+    if not doc_fields:
+        return prefill
+
+    text_src = prefill.get("field_text_data", {})
+    date_src = prefill.get("field_date_data", {})
+    text_lookup = {
+        **{_norm_zoho_key(k): v for k, v in text_src.items()},
+        **{_norm_zoho_key(k).lower(): v for k, v in text_src.items()},
+    }
+    date_lookup = {
+        **{_norm_zoho_key(k): v for k, v in date_src.items()},
+        **{_norm_zoho_key(k).lower(): v for k, v in date_src.items()},
+    }
+    fallbacks = {_norm_zoho_key(k): v for k, v in (label_fallbacks or {}).items()}
+
+    mapped_text = {}
+    mapped_date = {}
+
+    for df in doc_fields:
+        for fld in df.get("fields", []):
+            label = fld.get("field_label") or ""
+            if not label:
+                continue
+
+            norm_label = _norm_zoho_key(label)
+            fname = _norm_zoho_key(fld.get("field_name"))
+            cat = fld.get("field_category")
+            lookup_name = fname or fallbacks.get(norm_label, "")
+
+            if cat == "datefield":
+                raw_val = (
+                    date_lookup.get(lookup_name)
+                    or date_lookup.get(lookup_name.lower())
+                    or date_lookup.get(norm_label)
+                    or date_lookup.get(norm_label.lower())
+                )
+                if not raw_val and fld.get("is_mandatory"):
+                    raw_val = timezone.now().date()
+                if raw_val:
+                    mapped_date[label] = _format_zoho_date(raw_val, fld.get("date_format", ""))
+            elif cat == "textfield":
+                val = text_lookup.get(lookup_name)
+                if val is None and lookup_name:
+                    val = text_lookup.get(lookup_name.lower())
+                if val is None:
+                    val = text_lookup.get(norm_label) or text_lookup.get(norm_label.lower())
+                if val is None and fld.get("is_mandatory"):
+                    val = ""
+                if val is not None:
+                    mapped_text[label] = val
+
+    return {"field_text_data": mapped_text, "field_date_data": mapped_date}
+
+
+def _build_template_actions(tpl_data, candidate, recipient_email, role_overrides=None):
+    """
+    Build the `actions` payload from a Zoho Sign template, binding Candidate
+    while preserving additional roles (e.g. HR signatory) and signing order.
+    """
+    tpl_actions = tpl_data.get("actions", [])
+    overrides = {k.lower(): v for k, v in (role_overrides or {}).items()}
+    if not tpl_actions:
+        return [
+            {
+                "role": "candidate",
+                "recipient_name": candidate.candidate_name,
+                "recipient_email": recipient_email,
+                "action_type": "SIGN",
+                "signing_order": 1,
+            }
+        ]
+
+    actions = []
+    for idx, tpl_act in enumerate(tpl_actions, start=1):
+        role = tpl_act.get("role") or "candidate"
+        role_lower = role.lower()
+        is_candidate_slot = (
+            "candidate" in role_lower
+            or role_lower == "r2"
+            or (len(tpl_actions) > 1 and not tpl_act.get("recipient_email"))
+        )
+        entry = {
+            "role": role,
+            "action_type": tpl_act.get("action_type", "SIGN"),
+            "signing_order": tpl_act.get("signing_order", idx),
+            "verify_recipient": tpl_act.get("verify_recipient", False),
+        }
+        if tpl_act.get("action_id"):
+            entry["action_id"] = tpl_act["action_id"]
+
+        if role_lower in overrides:
+            name_ov, email_ov = overrides[role_lower]
+            entry["recipient_name"] = name_ov
+            entry["recipient_email"] = email_ov
+        elif is_candidate_slot:
+            entry["recipient_name"] = candidate.candidate_name
+            entry["recipient_email"] = recipient_email
+        else:
+            entry["recipient_name"] = tpl_act.get("recipient_name") or "HR Manager"
+            entry["recipient_email"] = tpl_act.get("recipient_email") or getattr(settings, "DEFAULT_FROM_EMAIL", "")
+        actions.append(entry)
+    return actions
+
+
+def _create_zoho_template_document(
+    template_id,
+    candidate,
+    recipient_email,
+    request_name,
+    prefill,
+    is_quicksend=True,
+    notes=None,
+    label_fallbacks=None,
+    role_overrides=None,
+):
+    """Fetch a Zoho Sign template, map prefill fields/actions, and call createdocument."""
+    access_token = get_access_token()
+    headers = {"Authorization": f"Zoho-oauthtoken {access_token}"}
+
+    tpl_resp = requests.get(f"{ZOHO_SIGN_URL}/templates/{template_id}", headers=headers, timeout=15)
+    if tpl_resp.status_code != 200:
+        raise ValueError(f"Failed to fetch template {template_id} (HTTP {tpl_resp.status_code}): {tpl_resp.text[:300]}")
+
+    tpl_data = tpl_resp.json().get("templates", {})
+    mapped_prefill = _map_prefill_to_template_fields(tpl_data, prefill, label_fallbacks=label_fallbacks)
+    actions = _build_template_actions(tpl_data, candidate, recipient_email, role_overrides=role_overrides)
+
+    templates_body = {
+        "request_name": request_name,
+        "actions": actions,
+        "field_data": mapped_prefill,
+    }
+    if notes:
+        templates_body["notes"] = notes
+
+    payload = {
+        "data": json.dumps({"templates": templates_body}),
+        "is_quicksend": is_quicksend,
+    }
+    url = f"{ZOHO_SIGN_URL}/templates/{template_id}/createdocument"
+    post_resp = requests.post(url, headers=headers, data=payload, timeout=30)
+    if post_resp.status_code >= 400:
+        raise ValueError(f"Zoho createdocument HTTP {post_resp.status_code}: {post_resp.text[:500]}")
+    return post_resp.json()
+
+
+def send_salary_annexure_v2_zoho(candidate, annexure=None):
+    """
+    [V2 WORKFLOW] Auto-generates Salary Annexure using Zoho Sign template (or PDF maker fallback).
+    Attaches the generated document to candidate.documents.salary_annexure.
+    Returns: dict with status, mode, and details.
+    """
+    import logging
+    from django.core.files.base import ContentFile
+    from django.utils.text import slugify
+    from onboarding.models import JobApplicationDocument
+    from .pdf_maker import generate_salary_annexure_pdf
+
+    logger = logging.getLogger(__name__)
+
+    if annexure is None:
+        annexure = getattr(candidate, "salary_annexure", None)
+
+    if not annexure:
+        raise ValueError(f"No SalaryAnnexure record found for candidate {candidate.candidate_name}.")
+
+    docs, _ = JobApplicationDocument.objects.get_or_create(job_application=candidate)
+    template_id = getattr(settings, "ZOHO_SALARY_ANNEXURE_TEMPLATE_ID", None)
+    candidate_slug = slugify(candidate.candidate_name) or "candidate"
+
+    # DISABLED: Zoho Sign template dispatch for Salary Annexure is disabled.
+    # Use pdf_maker (local) to generate the annexure PDF instead.
+    # To re-enable, uncomment the block below and ensure the template fields match.
+    #
+    # if template_id:
+    #     try:
+    #         prefill = build_salary_annexure_v2_prefill(candidate, annexure)
+    #         resp_data = _create_zoho_template_document(
+    #             template_id=template_id,
+    #             candidate=candidate,
+    #             recipient_email=candidate.candidate_email or "candidate@knowcraftanalytics.com",
+    #             request_name=f"Salary Annexure - {candidate.candidate_name}",
+    #             prefill=prefill,
+    #             is_quicksend=False,
+    #         )
+    #         req_id = resp_data.get("requests", {}).get("request_id")
+    #         if req_id:
+    #             pdf_bytes = download_zoho_sign_pdf(req_id)
+    #             filename = f"{candidate_slug}-salary-annexure.pdf"
+    #             docs.salary_annexure.save(filename, ContentFile(pdf_bytes), save=True)
+    #             logger.info("Auto-generated Salary Annexure via Zoho template for %s", candidate.candidate_name)
+    #             return {
+    #                 "status": "success",
+    #                 "mode": "zoho_template",
+    #                 "request_id": req_id,
+    #                 "file_url": docs.salary_annexure.url if docs.salary_annexure else None,
+    #             }
+    #     except Exception as e:
+    #         logger.warning(
+    #             "Zoho Sign template generation for Salary Annexure failed or offline (%s). Using local PDF generator.",
+    #             e,
+    #         )
+
+    # High-fidelity PDF Generator (matching ANNEXURE.pdf)
+    filename, pdf_bytes, _ = generate_salary_annexure_pdf(annexure)
+    docs.salary_annexure.save(f"{candidate_slug}-salary-annexure.pdf", ContentFile(pdf_bytes), save=True)
+    logger.info("Auto-generated Salary Annexure PDF locally for %s", candidate.candidate_name)
+
+    return {
+        "status": "success",
+        "mode": "pdf_maker",
+        "file_url": docs.salary_annexure.url if docs.salary_annexure else None,
+    }
+
+send_salary_annexure_zoho = send_salary_annexure_v2_zoho
+
+
+def send_offer_letter_v2_zoho(
+    candidate,
+    reconfirmed_joining_date=None,
+    is_quicksend=True,
+    role_overrides=None,
+    branch_address=None,
+):
+    """
+    [V2 WORKFLOW] Auto-generates and sends Offer Letter using Zoho template (or PDF maker fallback).
+    Applies probation rules (US Taxation: 6m, other: 3m), reconfirmed joining date, and Remuneration Annexure B.
+    Updates candidate status to 'offer_sent' and logs OfferDocument.
+    Returns: dict with status, mode, and details.
+    """
+    import logging
+    from django.core.files.base import ContentFile
+    from django.utils.text import slugify
+    from .pdf_maker import generate_offer_letter_pdf
+
+    logger = logging.getLogger(__name__)
+
+    annexure = getattr(candidate, "salary_annexure", None)
+    template_id = getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None)
+    candidate_slug = slugify(candidate.candidate_name) or "candidate"
+    recipient_email = candidate.candidate_email or getattr(candidate, "email", None)
+
+    if reconfirmed_joining_date:
+        candidate.joining_date = reconfirmed_joining_date
+        candidate.save(update_fields=["joining_date"])
+
+    def _get_or_init_offer_doc():
+        existing = OfferDocument.objects.filter(application=candidate).order_by("-created_at").first()
+        return existing if existing is not None else OfferDocument(application=candidate)
+
+    # 1. Attempt Zoho Sign Template createdocument if template ID configured
+    if template_id and recipient_email:
+        try:
+            prefill = build_offer_letter_v2_prefill(
+                candidate,
+                annexure,
+                reconfirmed_joining_date,
+                branch_address=branch_address,
+            )
+            resp_data = _create_zoho_template_document(
+                template_id=template_id,
+                candidate=candidate,
+                recipient_email=recipient_email,
+                request_name=f"Offer Letter - {candidate.candidate_name}",
+                prefill=prefill,
+                is_quicksend=is_quicksend,
+                notes=(
+                    f"Dear {candidate.candidate_name},\n\n"
+                    f"Congratulations! Please review and sign your formal Offer Letter from Knowcraft Analytics.\n\n"
+                    f"Regards,\nTeam HR"
+                ),
+                label_fallbacks={"Text-mrn4a3gj": "Designation"},
+                role_overrides=role_overrides,
+            )
+            request_id = resp_data.get("requests", {}).get("request_id")
+            doc_ids = resp_data.get("requests", {}).get("document_ids", [])
+            doc_id = doc_ids[0].get("document_id") if doc_ids else None
+
+            offer_doc = _get_or_init_offer_doc()
+            offer_doc.zoho_document_id = doc_id
+            offer_doc.status = "sent" if is_quicksend else "draft"
+            offer_doc.sent_at = timezone.now()
+            offer_doc.raw_response = resp_data
+
+            if request_id:
+                try:
+                    pdf_bytes = download_zoho_sign_pdf(request_id)
+                    offer_doc.signed_file.save(f"{candidate_slug}-offer-letter-sent.pdf", ContentFile(pdf_bytes), save=False)
+                except Exception:
+                    pass
+
+            offer_doc.save()
+            automation_engine(candidate, candidate.status, "offer_sent")
+            logger.info("Auto-generated and sent Offer Letter via Zoho Sign for %s", candidate.candidate_name)
+
+            return {
+                "status": "success",
+                "mode": "zoho_template",
+                "request_id": request_id,
+                "document_id": doc_id,
+                "offer_document_id": str(offer_doc.id),
+            }
+        except Exception as e:
+            logger.warning(
+                "Zoho Sign createdocument failed or offline (%s). Falling back to local PDF generation.",
+                e,
+            )
+
+    # 2. High-fidelity PDF Generator (matching Offer Letter - Archit Jindal.pdf)
+    filename, pdf_bytes, _ = generate_offer_letter_pdf(
+        candidate,
+        annexure,
+        reconfirmed_joining_date,
+        branch_address=branch_address,
+    )
+    offer_doc = _get_or_init_offer_doc()
+    offer_doc.status = "sent"
+    offer_doc.sent_at = timezone.now()
+    offer_doc.signed_file.save(f"{candidate_slug}-offer-letter.pdf", ContentFile(pdf_bytes), save=False)
+    offer_doc.save()
+
+    automation_engine(candidate, candidate.status, "offer_sent")
+    logger.info("Auto-generated Offer Letter locally for %s", candidate.candidate_name)
+
+    return {
+        "status": "success",
+        "mode": "pdf_maker",
+        "offer_document_id": str(offer_doc.id),
+        "file_url": offer_doc.signed_file.url if offer_doc.signed_file else None,
+    }
+
+send_offer_letter_zoho = send_offer_letter_v2_zoho
+
 
 @csrf_exempt
 def zoho_sign_webhook(request):

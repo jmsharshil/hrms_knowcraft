@@ -1228,6 +1228,8 @@ class SalaryAnnexureViewSet(ModelViewSet):
         app = annexure.job_application
         ok,reason = automation_engine(app, app.status, "salary_annexure_review")
         if ok:
+            from .utils.zoho_sign import send_salary_annexure_v2_zoho
+            send_salary_annexure_v2_zoho(app, annexure)
             log_salary_annexure_history(
                 annexure,
                 action="sent",
@@ -1266,6 +1268,8 @@ class SalaryAnnexureViewSet(ModelViewSet):
         app = annexure.job_application
         ok,reason = automation_engine(app, app.status, "salary_annexure_review")
         if ok:
+            from .utils.zoho_sign import send_salary_annexure_v2_zoho
+            send_salary_annexure_v2_zoho(app, annexure)
             log_salary_annexure_history(
                 annexure,
                 action="sent",
@@ -1437,6 +1441,8 @@ class SalaryAnnexureViewSet(ModelViewSet):
             app = annexure.job_application
             ok,reason = automation_engine(app, app.status, "salary_annexure_review")
             if ok:
+                from .utils.zoho_sign import send_salary_annexure_v2_zoho
+                send_salary_annexure_v2_zoho(app, annexure)
                 log_salary_annexure_history(
                     annexure,
                     action="sent",
@@ -1492,7 +1498,14 @@ class SalaryAnnexureHistoryViewSet(ReadOnlyModelViewSet):
 
         return qs.order_by("created_at")
     
+# ======================================================================
+# [LEGACY] Manual Upload Workflow for Offer Letter
+# ======================================================================
 class SendForOfferLetterEmailAPI(APIView):
+    """
+    [LEGACY] Manual upload workflow for Offer Letter.
+    Sends an email asking HR / reviewer to manually upload the offer letter.
+    """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, id):
@@ -1639,7 +1652,14 @@ class RevertOfferAPIView(APIView):
         )
 
 
+# ======================================================================
+# [LEGACY] Manual Upload Workflow for Salary Annexure
+# ======================================================================
 class SendForSalaryAnnexureEmailAPI(APIView):
+    """
+    [LEGACY] Manual upload workflow for Salary Annexure.
+    Sends an email asking HR / reviewer to manually review and upload the salary annexure.
+    """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, id):
@@ -1748,6 +1768,159 @@ Thank you.
             {"message": "Salary Annexure review email sent successfully!"},
             status=status.HTTP_200_OK
         )
+
+
+# ======================================================================
+# [V2 WORKFLOW] Auto-Generation APIs for Annexure and Offer Letter
+# Follows Workflow V2.xlsx, ANNEXURE.pdf, and Offer Letter - Archit Jindal.pdf
+# ======================================================================
+
+class GenerateSalaryAnnexureV2API(APIView):
+    """
+    [V2 WORKFLOW] Step 3: Auto-generates Salary Annexure from Zoho Template or PDF Maker.
+    Saves document to candidate.documents.salary_annexure and advances workflow.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, id):
+        job_application = get_object_or_404(JobApplication, id=id)
+        from .utils.zoho_sign import send_salary_annexure_v2_zoho
+
+        annexure = getattr(job_application, "salary_annexure", None)
+        offered_ctc = request.data.get("offered_ctc")
+        joining_date = request.data.get("joining_date")
+        if joining_date:
+            job_application.joining_date = joining_date
+            job_application.save(update_fields=["joining_date"])
+
+        if not annexure and offered_ctc:
+            try:
+                ctc_val = float(offered_ctc)
+                monthly_val = ctc_val / 12
+                annexure = SalaryAnnexure.objects.create(
+                    job_application=job_application,
+                    prepared_by=request.user,
+                    designation=job_application.job.designation.name if job_application.job and job_application.job.designation else "Associate",
+                    effective_from=job_application.joining_date or timezone.now().date(),
+                    ctc_annual=ctc_val,
+                    gross_monthly=monthly_val * 0.9,
+                    net_monthly=monthly_val * 0.85,
+                    basic_da=monthly_val * 0.45,
+                    basket_allowances=monthly_val * 0.45,
+                    employer_pf=1800,
+                    employer_total=1800,
+                    employee_pf=1800,
+                    employee_total=1800,
+                )
+            except Exception as e:
+                logger.warning("Could not auto-create SalaryAnnexure: %s", e)
+
+        if not annexure:
+            return Response(
+                {"error": "Salary Annexure details not found for candidate. Please save salary details or provide offered_ctc."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        result = send_salary_annexure_v2_zoho(job_application, annexure)
+        annexure.status = "sent"
+        annexure.rejection_reason = ""
+        annexure.save(update_fields=["status", "rejection_reason"])
+
+        ok, reason = automation_engine(job_application, job_application.status, "salary_annexure_review")
+        if ok:
+            log_salary_annexure_history(
+                annexure,
+                action="sent",
+                user=request.user,
+            )
+            send_salary_annexure_email(annexure, request.user)
+
+        return Response(
+            {
+                "message": "Salary annexure auto-generated and sent for approval via V2 workflow",
+                "annexure_id": str(annexure.id),
+                "transition_ok": ok,
+                "transition_reason": reason if not ok else None,
+                "result": result,
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+class GenerateOfferLetterV2API(APIView):
+    """
+    [V2 WORKFLOW] Step 4: Auto-generates Offer Letter from Zoho Template or PDF Maker.
+    Reconfirms Date of Joining, applies probation rules (US Taxation: 6m, other: 3m),
+    itemizes Remuneration Annexure B, and dispatches via Zoho Sign.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, id):
+        job_application = get_object_or_404(JobApplication, id=id)
+        joining_date = request.data.get("joining_date") or job_application.joining_date
+        branch_address = request.data.get("branch_address")
+        from .utils.zoho_sign import send_offer_letter_v2_zoho
+
+        result = send_offer_letter_v2_zoho(
+            job_application,
+            reconfirmed_joining_date=joining_date,
+            branch_address=branch_address,
+        )
+        return Response(
+            {
+                "message": "Offer letter auto-generated and dispatched successfully via V2 workflow",
+                "result": result
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+class PreviewSalaryAnnexureV2PDFAPI(APIView):
+    """
+    [V2 WORKFLOW] Inline preview/download of the auto-generated Salary Annexure PDF (ANNEXURE.pdf layout).
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, id):
+        from django.http import HttpResponse
+        from .utils.pdf_maker import generate_salary_annexure_pdf
+        job_application = get_object_or_404(JobApplication, id=id)
+        annexure = getattr(job_application, "salary_annexure", None)
+        if not annexure:
+            return Response({"error": "No salary annexure details found for candidate"}, status=status.HTTP_404_NOT_FOUND)
+        filename, pdf_bytes, mime = generate_salary_annexure_pdf(annexure)
+        response = HttpResponse(pdf_bytes, content_type=mime)
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+
+class PreviewOfferLetterV2PDFAPI(APIView):
+    """
+    [V2 WORKFLOW] Inline preview/download of the auto-generated Offer Letter PDF (Offer Letter - Archit Jindal.pdf layout).
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, id):
+        from django.http import HttpResponse
+        from .utils.pdf_maker import generate_offer_letter_pdf
+        job_application = get_object_or_404(JobApplication, id=id)
+        annexure = getattr(job_application, "salary_annexure", None)
+        branch_address = request.query_params.get("branch_address")
+        filename, pdf_bytes, mime = generate_offer_letter_pdf(
+            job_application,
+            annexure,
+            branch_address=branch_address,
+        )
+        response = HttpResponse(pdf_bytes, content_type=mime)
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+
+# Backwards compatibility aliases
+AutoGenerateSalaryAnnexureAPI = GenerateSalaryAnnexureV2API
+AutoGenerateOfferLetterAPI = GenerateOfferLetterV2API
+PreviewSalaryAnnexurePDFAPI = PreviewSalaryAnnexureV2PDFAPI
+PreviewOfferLetterPDFAPI = PreviewOfferLetterV2PDFAPI
 
 from .models import DocuSignOffer
 # from .serializers import DocuSignOfferSerializer

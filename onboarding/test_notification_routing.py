@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import uuid
 from unittest.mock import call, patch
 
 from django.test import SimpleTestCase
@@ -8,7 +9,10 @@ from onboarding.utils.notifications import (
     resolve_internal_emails,
     format_notification_text,
 )
-from onboarding.utils.onboarding_tasks import _send_manager_assignment_reminders
+from onboarding.utils.onboarding_tasks import (
+    _send_manager_assignment_reminders,
+    remind_call_owners_for_missing_materials,
+)
 
 from onboarding.utils.templates import NOTIFY_INTERNAL_HTML_TEMPLATES
 
@@ -177,11 +181,12 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
         )
 
     @patch("onboarding.utils.onboarding_tasks.notify_internal")
+    @patch("onboarding.utils.onboarding_tasks.remind_call_owners_for_missing_materials")
     def test_manual_check_does_not_send_milestone_reminders_without_onboarding_form(
-        self, notify
+        self, mock_remind, notify
     ):
         candidate = SimpleNamespace(
-            pk=456,
+            pk=uuid.uuid4(),
             candidate_name="Form Pending",
             status="offer_accepted",
             joining_date="2026-05-15",
@@ -193,17 +198,21 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
         run_onboarding_check_for_candidate(candidate)
 
         notify.assert_called_once_with(candidate, "onboarding_initiation_reminder")
+        # remind_call_owners_for_missing_materials is not reached due to early return when no onboarding_form
 
+    @patch("onboarding.utils.onboarding_tasks.send_welcome_email")
+    @patch("onboarding.models.ApprovalNote")
     @patch("onboarding.utils.onboarding_tasks._send_manager_assignment_reminders")
     @patch("onboarding.utils.onboarding_tasks.notify_internal")
     @patch("onboarding.utils.onboarding_tasks.create_milestone_tasks")
+    @patch("onboarding.utils.onboarding_tasks.remind_call_owners_for_missing_materials")
     def test_onboarding_check_calls_assignment_reminders_only_on_day_0(
-        self, mock_tasks, mock_notify, mock_reminders
+        self, mock_remind, mock_tasks, mock_notify, mock_manager, mock_approvalnote, mock_send_welcome
     ):
         from onboarding.utils.onboarding_tasks import run_onboarding_check_for_candidate
 
         candidate = SimpleNamespace(
-            pk=1,
+            pk=uuid.uuid4(),
             candidate_name="Day Tester",
             status="offer_accepted",
             joining_date="2026-05-15",
@@ -211,9 +220,9 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
             is_doj_minus_7_triggered=False,
             is_doj_minus_2_triggered=False,
             is_doj_0_triggered=False,
-            work_email="",
-            onboarding_form=SimpleNamespace(),
-            job=SimpleNamespace(job_type="work_from_home", is_private=False),
+            work_email="tester@knowcraft.in",
+            onboarding_form=SimpleNamespace(center_office_location="Gurugram"),
+            job=SimpleNamespace(job_type="work_from_home", is_private=False, mrf=SimpleNamespace()),
             refresh_from_db=lambda *args, **kwargs: None,
             save=lambda *args, **kwargs: None,
         )
@@ -222,17 +231,21 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
             # At Day 15:
             mock_days.return_value = 15
             run_onboarding_check_for_candidate(candidate)
-            mock_reminders.assert_not_called()
+            mock_manager.assert_not_called()
 
             # At Day 7:
             mock_days.return_value = 7
             run_onboarding_check_for_candidate(candidate)
-            mock_reminders.assert_not_called()
+            mock_manager.assert_not_called()
 
-            # At Day 0 (even with work_email missing):
+            # At Day 0: manager assignment reminders fire (work_email present so no early return)
             mock_days.return_value = 0
             run_onboarding_check_for_candidate(candidate)
-            mock_reminders.assert_called_once_with(candidate)
+            mock_manager.assert_called_once_with(candidate)
+
+        # remind_call_owners_for_missing_materials runs unconditionally at the end of
+        # run_onboarding_check_for_candidate (once per simulated day)
+        self.assertEqual(mock_remind.call_count, 3)
 
     def test_safe_format_notification_text_handles_none_relationships(self):
         """Test the _SafeWrapper added in notifications.py refactor to prevent

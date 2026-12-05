@@ -175,7 +175,6 @@ class Job(models.Model):
     assigned_consultancies = models.ManyToManyField(
         'accounts.User',
         blank=True,
-        null=True,
         related_name='consultancy_jobs',
         limit_choices_to={'role': 'consultancy'}
     )
@@ -183,7 +182,6 @@ class Job(models.Model):
     assigned_internal_hrs = models.ManyToManyField(
         'accounts.User',
         blank=True,
-        null=True,
         related_name='internal_hr_jobs',
         limit_choices_to={'role__in': ['hr', 'hr_manager','admin']}
     )
