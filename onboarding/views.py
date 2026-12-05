@@ -1290,23 +1290,79 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 {"error": f"Can't approve annexure.Annexure is not sent for approval."},
                 status=status.HTTP_400_BAD_REQUEST
             )
-        
-        annexure.status = "approved"
-        annexure.reviewed_by = request.user
-        annexure.save(update_fields=["status", "reviewed_by"])
 
         app = annexure.job_application
-        ok,reason = automation_engine(app, app.status, "approved_annexure")
-        if ok:
+        if annexure.status not in ["sent", "approved"]:
+            return Response(
+                {"error": f"Cannot approve annexure in '{annexure.status}' state"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if annexure.status == "sent":
+            previous_reviewed_by = annexure.reviewed_by
+            annexure.status = "approved"
+            annexure.reviewed_by = request.user
+            annexure.save(update_fields=["status", "reviewed_by"])
+
+            ok, reason = automation_engine(app, app.status, "approved_annexure")
+            if not ok:
+                annexure.status = "sent"
+                annexure.reviewed_by = previous_reviewed_by
+                annexure.save(update_fields=["status", "reviewed_by"])
+                return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
+
             log_salary_annexure_history(
                 annexure,
                 action="approved",
                 user=request.user
             )
 
-            return Response({"message": "Salary annexure approved"})
-        else:
-            return Response({"error": reason})
+        existing_zoho_offer = (
+            OfferDocument.objects.filter(
+                application=app,
+                zoho_document_id__isnull=False,
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if existing_zoho_offer:
+            return Response(
+                {
+                    "message": "Salary annexure approved; offer letter is already in Zoho Sign",
+                    "result": {
+                        "status": "success",
+                        "mode": "zoho_template",
+                        "document_id": existing_zoho_offer.zoho_document_id,
+                        "offer_document_id": str(existing_zoho_offer.id),
+                        "already_sent": True,
+                    },
+                },
+                status=status.HTTP_200_OK
+            )
+
+        from .utils.zoho_sign import ZohoSignDispatchError, send_offer_letter_v2_zoho
+        try:
+            offer_result = send_offer_letter_v2_zoho(app, zoho_only=True)
+        except ZohoSignDispatchError:
+            logger.exception(
+                "Could not dispatch offer letter to Zoho Sign after annexure approval for application %s",
+                app.id,
+            )
+            return Response(
+                {
+                    "error": "Salary annexure was approved, but the offer letter could not be sent to Zoho Sign.",
+                    "annexure_approved": True,
+                },
+                status=status.HTTP_502_BAD_GATEWAY
+            )
+
+        return Response(
+            {
+                "message": "Salary annexure approved and offer letter sent to Zoho Sign",
+                "result": offer_result,
+            },
+            status=status.HTTP_200_OK
+        )
 
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):

@@ -9,6 +9,11 @@ from onboarding.models import OfferDocument
 
 ZOHO_SIGN_URL = "https://sign.zoho.in/api/v1"
 
+
+class ZohoSignDispatchError(RuntimeError):
+    """Raised when an offer required to go through Zoho Sign cannot be dispatched."""
+
+
 def get_access_token():
     url = "https://accounts.zoho.in/oauth/v2/token"
     data = {
@@ -1058,6 +1063,7 @@ def send_offer_letter_v2_zoho(
     is_quicksend=True,
     role_overrides=None,
     branch_address=None,
+    zoho_only=False,
 ):
     """
     [V2 WORKFLOW] Auto-generates and sends Offer Letter using Zoho template (or PDF maker fallback).
@@ -1076,6 +1082,11 @@ def send_offer_letter_v2_zoho(
     template_id = getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None)
     candidate_slug = slugify(candidate.candidate_name) or "candidate"
     recipient_email = candidate.candidate_email or getattr(candidate, "email", None)
+
+    if zoho_only and not template_id:
+        raise ZohoSignDispatchError("ZOHO_OFFER_LETTER_TEMPLATE_ID is not configured.")
+    if zoho_only and not recipient_email:
+        raise ZohoSignDispatchError("Candidate email is required to send the offer through Zoho Sign.")
 
     if reconfirmed_joining_date:
         candidate.joining_date = reconfirmed_joining_date
@@ -1112,6 +1123,10 @@ def send_offer_letter_v2_zoho(
             request_id = resp_data.get("requests", {}).get("request_id")
             doc_ids = resp_data.get("requests", {}).get("document_ids", [])
             doc_id = doc_ids[0].get("document_id") if doc_ids else None
+            if zoho_only and (not request_id or not doc_id):
+                raise ZohoSignDispatchError(
+                    "Zoho Sign did not return the offer request and document IDs."
+                )
 
             offer_doc = _get_or_init_offer_doc()
             offer_doc.zoho_document_id = doc_id
@@ -1138,10 +1153,18 @@ def send_offer_letter_v2_zoho(
                 "offer_document_id": str(offer_doc.id),
             }
         except Exception as e:
+            if zoho_only:
+                logger.warning("Zoho Sign offer dispatch failed (%s). Local PDF fallback is disabled.", e)
+                raise ZohoSignDispatchError(
+                    "Offer letter could not be dispatched through Zoho Sign."
+                ) from e
             logger.warning(
                 "Zoho Sign createdocument failed or offline (%s). Falling back to local PDF generation.",
                 e,
             )
+
+    if zoho_only:
+        raise ZohoSignDispatchError("Offer letter could not be dispatched through Zoho Sign.")
 
     # 2. High-fidelity PDF Generator (matching Offer Letter - Archit Jindal.pdf)
     filename, pdf_bytes, _ = generate_offer_letter_pdf(
