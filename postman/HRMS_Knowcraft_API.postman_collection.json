@@ -75,6 +75,21 @@
       "key": "task_id",
       "value": "00000000-0000-4000-8000-000000000001",
       "type": "string"
+    },
+    {
+      "key": "refreshToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "zohoRequestId",
+      "value": "replace_with_zoho_request_id",
+      "type": "string"
+    },
+    {
+      "key": "zohoDocumentId",
+      "value": "replace_with_zoho_document_id",
+      "type": "string"
     }
   ],
   "item": [
@@ -13932,7 +13947,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{}",
+              "raw": "{\n  \"notifications\": {\n    \"operation_type\": \"RequestCompleted\"\n  },\n  \"requests\": {\n    \"request_id\": \"{{zohoRequestId}}\",\n    \"request_status\": \"completed\",\n    \"document_ids\": [\n      {\n        \"document_id\": \"{{zohoDocumentId}}\"\n      }\n    ]\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -14486,7 +14501,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{}",
+              "raw": "{\n  \"assets\": \"replace_me\",\n  \"site\": \"replace_me\",\n  \"subject\": \"replace_me\",\n  \"first_name\": \"replace_me\",\n  \"last_name\": \"replace_me\",\n  \"personal_email_id\": \"{{email}}\",\n  \"contact_number\": \"{{phone}}\",\n  \"joining_date\": \"{{date}}\",\n  \"designation\": \"replace_me\",\n  \"department\": \"replace_me\",\n  \"employee_category\": \"replace_me\",\n  \"center_office_location\": \"replace_me\",\n  \"mode_for_collecting_assets\": \"replace_me\",\n  \"team_manager\": \"replace_me\",\n  \"work_from\": \"replace_me\",\n  \"crafter_id\": \"{{id}}\",\n  \"emails_to_notify\": [],\n  \"current_address\": \"replace_me\",\n  \"description\": \"replace_me\",\n  \"custom_notes\": \"replace_me\",\n  \"requester_id\": \"{{id}}\",\n  \"requester_name\": \"replace_me\",\n  \"requester_email_id\": \"{{email}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

@@ -3,9 +3,10 @@
 This document provides a comprehensive technical and operational overview of the **Onboarding Workflow V2** implemented for Knowcraft Analytics HRMS.
 
 > [!IMPORTANT]
-> **Implementation Status** (last updated: 2026-11-30):
+> **Implementation Status** (last updated: 2026-12-05):
 > - `ZOHO_OFFER_LETTER_TEMPLATE_ID` (`1890000001347001`, template `"Offer Letter.doc"`) is **active** in `.env` and verified end-to-end via live Zoho Sign `createdocument` (`mode: "zoho_template"`). Note that this template uses sequential 2-signer actions (`HR` → `Candidate`) and maps prefill data by Zoho `field_label` + field-level `date_format`.
-> - `ZOHO_SALARY_ANNEXURE_TEMPLATE_ID` is **not yet configured** in `.env`, so Step 3 (Salary Annexure) still uses the **`pdf_maker`** fallback.
+> - Salary Annexure Zoho Sign template dispatch is **currently disabled** in `send_salary_annexure_v2_zoho()`. Step 3 always uses the high-fidelity local **`pdf_maker`** and stores the generated PDF in `candidate.documents.salary_annexure`.
+> - Create the salary details first with `POST /api/salary-annexures/` using `candidate_id` (the Job Application UUID). The V2 generate endpoint uses an existing annexure, or creates one only when `offered_ctc` is supplied.
 
 ---
 
@@ -16,7 +17,7 @@ In Workflow V1 (Legacy), preparation and upload of the Salary Annexure and forma
 **Workflow V2** transforms this into an **automated, template-driven pipeline**:
 1. **Automated Salary Annexure Generation**: Builds a 3-page compensation statement matching [`ANNEXURE.pdf`](file:///c:/Users/Admin/OneDrive%20-%20JMS%20Advisory%20Services%20Private%20Limited/Desktop/hrms_knowcraft/ANNEXURE.pdf) with Fixed Pay, Flexible Benefit Plan (FBP Table I), and statutory contributions.
 2. **Automated Offer Letter Generation**: Dispatches a 5-page formal offer matching [`Offer Letter - Archit Jindal.pdf`](file:///c:/Users/Admin/OneDrive%20-%20JMS%20Advisory%20Services%20Private%20Limited/Desktop/hrms_knowcraft/Offer%20Letter%20-%20Archit%20Jindal.pdf) with dynamic probation rules, joining formalities checklist, and Annexure B remuneration breakdown.
-3. **Dual Execution Mode (Zoho Sign + High-Fidelity PDF Engine)**: Generates templates via Zoho Sign for digital signature, with automated fallback to the internal `xhtml2pdf` engine for offline generation and instant browser preview.
+3. **Dual Execution Mode (Zoho Sign + High-Fidelity PDF Engine)**: Offer Letters use Zoho Sign with an internal PDF fallback; Salary Annexures are currently generated directly by the high-fidelity `pdf_maker` engine for instant browser preview and HR review.
 4. **Strict Legacy Preservation**: Legacy upload endpoints (`SendForOfferLetterEmailAPI`, `SendForSalaryAnnexureEmailAPI`) and legacy prefill functions remain untouched for backward compatibility.
 
 ---
@@ -28,9 +29,10 @@ flowchart TD
     Start(["Candidate Selected"]) --> Step1["Step 1: Approval Note & HR Manager Signoff"]
     Step1 --> Step2["Step 2: Joining Documents Upload & HR Verification"]
     
-    Step2 --> S3_Gen["Step 3: Auto-Generate Salary Annexure<br/>POST /api/application/{id}/generate-salary-annexure/"]
+    Step2 --> S3_Create["Step 3A: Create Salary Annexure Record<br/>POST /api/salary-annexures/"]
     
     subgraph S3["Stage 3: Salary Annexure Preparation & Review"]
+        S3_Create --> S3_Gen["Step 3B: Generate / Re-render Annexure PDF<br/>POST /api/application/{id}/generate-salary-annexure/"]
         S3_Gen --> S3_Preview["Instant Browser PDF Preview<br/>GET /api/application/{id}/salary-annexure/preview/"]
         S3_Gen --> S3_Status["Status: salary_annexure_review"]
         S3_Status --> S3_Decision{"HR / Department Review"}
@@ -86,17 +88,17 @@ sequenceDiagram
 
     %% Step 3: Salary Annexure
     Note over HR,Candidate: Step 3: Salary Annexure Auto-Generation
-    HR->>UI: Click "Generate Salary Annexure"
+    HR->>UI: Enter compensation details
+    UI->>API: POST /api/salary-annexures/ (candidate_id + salary fields)
+    API->>API: Create/update SalaryAnnexure record
+    API->>Engine: automation_engine(application, old_status, "salary_annexure_review")
+    API->>Engine: Set annexure status to sent
+    HR->>UI: Click "Generate / Re-render Annexure" (optional)
     UI->>API: POST /api/application/{id}/generate-salary-annexure/
-    API->>API: Load SalaryAnnexure model & compute FBP Table I
-    API->>Zoho: createdocument (Template ZOHO_SALARY_ANNEXURE_TEMPLATE_ID)
-    alt Zoho Online
-        Zoho-->>API: Return request_id & document_id
-        API->>Zoho: Download generated PDF
-    else Zoho Offline / Local Mode
-        API->>API: Generate 3-page PDF via pdf_maker.py
-    end
+    API->>API: Load existing SalaryAnnexure; if absent and offered_ctc is supplied, create it
+    API->>API: Generate 3-page PDF via pdf_maker.py
     API->>API: Save PDF to candidate.documents.salary_annexure
+    API->>API: Set annexure status sent and log history
     API->>Engine: automation_engine(candidate, old_status, "salary_annexure_review")
     Engine-->>API: Transition OK
     API-->>UI: 200 OK (Status: salary_annexure_review)
@@ -190,40 +192,67 @@ As defined in **Workflow V2.xlsx (Row 22)**:
 
 ### 1. Auto-Generate Salary Annexure
 
+The annexure is a **data record plus a generated PDF**. Do not call the V2 generate endpoint as a replacement for creating the salary record.
+
+#### 1A. Create the Salary Annexure record
+
+* **URL**: `POST /api/salary-annexures/`
+* **View**: `SalaryAnnexureViewSet`
+* **Payload**:
+  ```json
+  {
+    "candidate_id": "<job-application-uuid>",
+    "designation": "Associate",
+    "effective_from": "2026-12-01",
+    "gross_monthly": 90000,
+    "ctc_annual": 1200000,
+    "net_monthly": 80000,
+    "basic_da": 45000,
+    "basket_allowances": 45000,
+    "hra": 18000,
+    "employer_pf": 5400,
+    "employer_esic": 0,
+    "employer_total": 5400,
+    "employee_pf": 5400,
+    "employee_pt": 200,
+    "employee_esic": 0,
+    "employee_total": 5600,
+    "components": []
+  }
+  ```
+* `candidate_id` is required and maps to `SalaryAnnexure.job_application`.
+* One `SalaryAnnexure` record is allowed per Job Application.
+* On successful creation, the view sets the annexure status to `sent`, transitions the application to `salary_annexure_review`, generates the local PDF, and sends the HR approval notification.
+
+#### 1B. Generate / re-render the Salary Annexure PDF
+
 * **URL**: `POST /api/application/<id>/generate-salary-annexure/`
 * **View**: `GenerateSalaryAnnexureV2API`
 * **Permission**: `IsAuthenticated` (HR / Admin)
-* **Payload** *(optional — values override what's already on the `SalaryAnnexure` record)*:
+* **Payload** *(optional)*:
   ```json
   {
     "offered_ctc": 1200000,
     "joining_date": "2026-12-01"
   }
   ```
-* **Execution mode** *(determined at runtime)*:
+* **Execution mode**:
 
-  | Condition | Mode | Behaviour |
-  |:---|:---|:---|
-  | `ZOHO_SALARY_ANNEXURE_TEMPLATE_ID` set | `zoho_template` | Calls `send_salary_annexure_v2_zoho()`: creates Zoho Sign document (`is_quicksend=False`), **downloads** the generated PDF back, saves to `candidate.documents.salary_annexure` |
-  | Template ID empty *(current default)* | `pdf_maker` | Calls `generate_salary_annexure_pdf()` in `pdf_maker.py`, saves PDF to `candidate.documents.salary_annexure` |
+  | Situation | Behaviour |
+  |:---|:---|
+  | Existing `SalaryAnnexure` record | Loads that record, generates the 3-page PDF with `generate_salary_annexure_pdf()`, and saves it to `candidate.documents.salary_annexure` |
+  | No record and `offered_ctc` is supplied | Creates a basic `SalaryAnnexure` record, then generates and stores the PDF |
+  | No record and `offered_ctc` is omitted | Returns `400 Bad Request`; create `/api/salary-annexures/` first |
+  | Zoho Salary Annexure template configured | Not used currently; Salary Annexure Zoho dispatch is explicitly disabled and local PDF generation is the active mode |
 
 * **State Transition**: `<any>` → `salary_annexure_review` via `automation_engine()`
-* **Response `200 OK`** (Zoho template mode):
+* **Response `200 OK`** (current PDF maker mode):
   ```json
   {
-    "message": "Salary annexure auto-generated successfully via V2 workflow",
-    "result": {
-      "status": "success",
-      "mode": "zoho_template",
-      "request_id": "1890000001923001",
-      "file_url": "https://hireprostorage.blob.core.windows.net/media/salary-annexure.pdf"
-    }
-  }
-  ```
-* **Response `200 OK`** (PDF maker fallback / current behaviour):
-  ```json
-  {
-    "message": "Salary annexure auto-generated successfully via V2 workflow",
+    "message": "Salary annexure auto-generated and sent for approval via V2 workflow",
+    "annexure_id": "<salary-annexure-uuid>",
+    "transition_ok": true,
+    "transition_reason": null,
     "result": {
       "status": "success",
       "mode": "pdf_maker",
@@ -233,7 +262,7 @@ As defined in **Workflow V2.xlsx (Row 22)**:
   ```
 
 > [!NOTE]
-> `is_quicksend=False` for salary annexure means Zoho Sign does **not** email the candidate directly. The PDF is downloaded and stored locally for HR review before the offer letter is dispatched.
+> Salary Annexure review is HR-only. The generated PDF is not sent for candidate e-signature. After HR approval, the annexure can be used as the basis for the Offer Letter.
 
 ### 2. Preview Salary Annexure PDF
 
@@ -323,7 +352,7 @@ Managed via `SalaryAnnexureViewSet` (DRF router registered at `/api/salary-annex
 
 | Variable | Default in `settings.py` | Current `.env` Value | Status |
 |:---|:---|:---|:---|
-| `ZOHO_SALARY_ANNEXURE_TEMPLATE_ID` | `""` | *(not set)* | ❌ PDF fallback used (template `1890000002097284` exists in Zoho Sign) |
+| `ZOHO_SALARY_ANNEXURE_TEMPLATE_ID` | `""` | *(not used)* | ✅ Code intentionally disabled; PDF maker is always used |
 | `ZOHO_OFFER_LETTER_TEMPLATE_ID` | `""` | `"1890000001347001"` | ✅ Active (`Offer Letter.doc` — 2 signers: `HR` → `Candidate`) |
 | `ZOHO_UNDERTAKING_TEMPLATE_ID` | `"1890000001886084"` | *(hardcoded default)* | ✅ Active |
 | `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET` | — | ✅ Set | ✅ Active |

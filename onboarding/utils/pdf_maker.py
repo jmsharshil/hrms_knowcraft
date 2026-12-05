@@ -1129,7 +1129,8 @@ def generate_salary_annexure_pdf(annexure):
         padding: 0;
     }}
     table.annex-table {{
-        width: 100%;
+        width: 94%;
+        margin-left: 3%;
         border-collapse: collapse;
         margin-bottom: 10px;
         font-size: 9.2pt;
@@ -1685,7 +1686,8 @@ def generate_offer_letter_pdf(
         margin-bottom: 12px;
     }}
     table.offer-table {{
-        width: 100%;
+        width: 94%;
+        margin-left: 3%;
         border-collapse: collapse;
         font-size: 9.6pt;
         margin-top: 6px;
@@ -1733,7 +1735,8 @@ def generate_offer_letter_pdf(
         font-weight: bold;
     }}
     table.remun-table {{
-        width: 100%;
+        width: 94%;
+        margin-left: 3%;
         border-collapse: collapse;
         font-size: 8.2pt;
         margin-top: 0;

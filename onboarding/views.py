@@ -2736,22 +2736,6 @@ class ApplicationDocumentSectionsAPI(APIView):
                 "status": email_log.status,
             })
 
-        # Candidature WhatsApp Communications
-        candidature_whatsapps = WhatsAppLog.objects.filter(candidate=application).order_by("-sent_at")
-        for wa_log in candidature_whatsapps:
-            resume_and_feedback_docs.append({
-                "id": str(wa_log.id),
-                "key": "candidature_whatsapp",
-                "type": "whatsapp_communication",
-                "name": f"WhatsApp: {wa_log.event}",
-                "message": wa_log.message_text,
-                "message_type": wa_log.message_type,
-                "event": wa_log.event,
-                "recipient": wa_log.recipient_phone,
-                "sent_at": wa_log.sent_at,
-                "status": wa_log.status,
-            })
-
         # ── 5: Knowcraft Documents ──
         # 5a. Joining Documents:
         joining_doc_types = {"FORM_2", "NOMINATION_INS", "FORM_F", "KRA", "FORM_11"}
