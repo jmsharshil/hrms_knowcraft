@@ -413,7 +413,7 @@ def build_salary_annexure_v2_prefill(candidate, annexure=None):
     if annexure is None:
         annexure = getattr(candidate, "salary_annexure", None)
 
-    candidate_name = getattr(candidate, "candidate_name", "Candidate")
+    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
     designation = (annexure.designation if annexure and annexure.designation else None) or (
         candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate"
     )
@@ -626,7 +626,7 @@ def build_offer_letter_v2_prefill(
     if annexure is None:
         annexure = getattr(candidate, "salary_annexure", None)
 
-    candidate_name = getattr(candidate, "candidate_name", "Candidate")
+    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
     designation = (annexure.designation if annexure and annexure.designation else None) or (
         candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate"
     )
@@ -648,7 +648,9 @@ def build_offer_letter_v2_prefill(
     except Exception:
         pass
     if not address:
-        address = getattr(candidate, "location", None) or getattr(candidate, "address", "India")
+        address = (
+            getattr(candidate, "location", None) or getattr(candidate, "address", None) or ""
+        ).strip() or "India"
 
     # Dates
     today_date = timezone.now().date()
@@ -901,25 +903,49 @@ def _build_template_actions(tpl_data, candidate, recipient_email, role_overrides
     """
     tpl_actions = tpl_data.get("actions", [])
     overrides = {k.lower(): v for k, v in (role_overrides or {}).items()}
+    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
+    clean_recipient_email = (recipient_email or "").strip()
     if not tpl_actions:
         return [
             {
                 "role": "candidate",
-                "recipient_name": candidate.candidate_name,
-                "recipient_email": recipient_email,
+                "recipient_name": candidate_name,
+                "recipient_email": clean_recipient_email,
                 "action_type": "SIGN",
                 "signing_order": 1,
             }
         ]
 
+    has_explicit_candidate_role = any(
+        "candidate" in (act.get("role") or "").lower()
+        or (act.get("role") or "").lower() == "r2"
+        or "employee" in (act.get("role") or "").lower()
+        for act in tpl_actions
+    )
+    candidate_assigned = False
+
     actions = []
     for idx, tpl_act in enumerate(tpl_actions, start=1):
         role = tpl_act.get("role") or "candidate"
         role_lower = role.lower()
-        is_candidate_slot = (
+        is_explicit_candidate = (
             "candidate" in role_lower
             or role_lower == "r2"
-            or (len(tpl_actions) > 1 and not tpl_act.get("recipient_email"))
+            or "employee" in role_lower
+        )
+        is_hr_or_company_slot = (
+            "hr" in role_lower
+            or "company" in role_lower
+            or "authorized" in role_lower
+            or "signatory" in role_lower
+            or "employer" in role_lower
+            or role_lower == "r1"
+        )
+        is_candidate_slot = is_explicit_candidate or (
+            not has_explicit_candidate_role
+            and not candidate_assigned
+            and not is_hr_or_company_slot
+            and (len(tpl_actions) == 1 or not tpl_act.get("recipient_email"))
         )
         entry = {
             "role": role,
@@ -935,8 +961,9 @@ def _build_template_actions(tpl_data, candidate, recipient_email, role_overrides
             entry["recipient_name"] = name_ov
             entry["recipient_email"] = email_ov
         elif is_candidate_slot:
-            entry["recipient_name"] = candidate.candidate_name
-            entry["recipient_email"] = recipient_email
+            candidate_assigned = True
+            entry["recipient_name"] = candidate_name
+            entry["recipient_email"] = clean_recipient_email
         else:
             entry["recipient_name"] = tpl_act.get("recipient_name") or "HR Manager"
             entry["recipient_email"] = tpl_act.get("recipient_email") or getattr(settings, "DEFAULT_FROM_EMAIL", "")
@@ -1079,9 +1106,10 @@ def send_offer_letter_v2_zoho(
     logger = logging.getLogger(__name__)
 
     annexure = getattr(candidate, "salary_annexure", None)
-    template_id = getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None)
-    candidate_slug = slugify(candidate.candidate_name) or "candidate"
-    recipient_email = candidate.candidate_email or getattr(candidate, "email", None)
+    template_id = (getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None) or "").strip() or None
+    candidate_display_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
+    candidate_slug = slugify(candidate_display_name) or "candidate"
+    recipient_email = (candidate.candidate_email or getattr(candidate, "email", None) or "").strip()
 
     if zoho_only and not template_id:
         raise ZohoSignDispatchError("ZOHO_OFFER_LETTER_TEMPLATE_ID is not configured.")
@@ -1094,7 +1122,14 @@ def send_offer_letter_v2_zoho(
 
     def _get_or_init_offer_doc():
         existing = OfferDocument.objects.filter(application=candidate).order_by("-created_at").first()
-        return existing if existing is not None else OfferDocument(application=candidate)
+        if existing is not None:
+            existing_status = (getattr(existing, "status", None) or "").lower()
+            existing_zoho_id = (getattr(existing, "zoho_document_id", None) or "").strip()
+            # Preserve prior sent/signed/declined/expired/cancelled/completed records in history;
+            # only reuse an unfinished local draft or failed attempt without a Zoho doc ID.
+            if existing_status in {"draft", "failed"} and not existing_zoho_id:
+                return existing
+        return OfferDocument(application=candidate)
 
     # 1. Attempt Zoho Sign Template createdocument if template ID configured
     if template_id and recipient_email:
@@ -1109,11 +1144,11 @@ def send_offer_letter_v2_zoho(
                 template_id=template_id,
                 candidate=candidate,
                 recipient_email=recipient_email,
-                request_name=f"Offer Letter - {candidate.candidate_name}",
+                request_name=f"Offer Letter - {candidate_display_name}",
                 prefill=prefill,
                 is_quicksend=is_quicksend,
                 notes=(
-                    f"Dear {candidate.candidate_name},\n\n"
+                    f"Dear {candidate_display_name},\n\n"
                     f"Congratulations! Please review and sign your formal Offer Letter from Knowcraft Analytics.\n\n"
                     f"Regards,\nTeam HR"
                 ),
@@ -1142,8 +1177,14 @@ def send_offer_letter_v2_zoho(
                     pass
 
             offer_doc.save()
-            automation_engine(candidate, candidate.status, "offer_sent")
-            logger.info("Auto-generated and sent Offer Letter via Zoho Sign for %s", candidate.candidate_name)
+            ok, reason = automation_engine(candidate, candidate.status, "offer_sent")
+            if not ok and candidate.status != "offer_sent":
+                logger.warning(
+                    "Offer dispatched via Zoho Sign for %s, but stage transition to 'offer_sent' failed: %s",
+                    candidate_display_name,
+                    reason,
+                )
+            logger.info("Auto-generated and sent Offer Letter via Zoho Sign for %s", candidate_display_name)
 
             return {
                 "status": "success",
@@ -1152,11 +1193,13 @@ def send_offer_letter_v2_zoho(
                 "document_id": doc_id,
                 "offer_document_id": str(offer_doc.id),
             }
+        except ZohoSignDispatchError:
+            raise
         except Exception as e:
             if zoho_only:
                 logger.warning("Zoho Sign offer dispatch failed (%s). Local PDF fallback is disabled.", e)
                 raise ZohoSignDispatchError(
-                    "Offer letter could not be dispatched through Zoho Sign."
+                    f"Offer letter could not be dispatched through Zoho Sign: {e}"
                 ) from e
             logger.warning(
                 "Zoho Sign createdocument failed or offline (%s). Falling back to local PDF generation.",
