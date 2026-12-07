@@ -1378,7 +1378,6 @@ def generate_salary_annexure_pdf(annexure):
         {note_row(2, "TDS will be computed as per the income tax rule.")}
         {note_row(3, "All other terms and conditions of employment remain the same.")}
     </table>
-</div>
 
 <div class="page-break"></div>
 
@@ -1466,7 +1465,6 @@ def generate_salary_annexure_pdf(annexure):
     <table class="notes-table" width="100%" cellpadding="0" cellspacing="0">
         {note_row(1, "Indicative take-home pay may vary due to income tax deductions, statutory deductions, employee benefit selections, attendance adjustments, or changes in applicable laws.")}
     </table>
-</div>
 
 <div class="page-break"></div>
 
@@ -1766,33 +1764,32 @@ def generate_offer_letter_pdf(
         border: 0.75pt solid #000000;
         padding: 5pt 8pt;
         vertical-align: middle;
-        background-color: transparent;
         word-wrap: break-word;
     }}
     table.annex-a-table {{
-        margin-top: 42pt;
+        margin-top: 0;
         font-size: 12pt;
     }}
     table.annex-a-table td {{
         padding: 6.5pt 8pt;
     }}
     .navy-hdr {{
-        background-color: #134F9D !important;
+        background-color: #134F9D;
         color: #FFFFFF;
         font-weight: bold;
     }}
     .navy-sub {{
-        background-color: #134F9D !important;
+        background-color: #134F9D;
         color: #FFFFFF;
         font-weight: bold;
     }}
     .grey-side {{
-        background-color: #C4C6C6 !important;
+        background-color: #C4C6C6;
         color: #000000;
         font-weight: bold;
         text-align: center;
         vertical-align: middle;
-        padding: 2pt 3pt !important;
+        padding: 2pt 3pt;
         font-size: 8pt;
         line-height: 1.15;
     }}
@@ -1804,7 +1801,7 @@ def generate_offer_letter_pdf(
         text-align: center;
     }}
     .total-row {{
-        background-color: #ECECEC !important;
+        background-color: #ECECEC;
         font-weight: bold;
     }}
     .text-right {{
@@ -1823,13 +1820,11 @@ def generate_offer_letter_pdf(
         margin-top: 0;
         margin-bottom: 0;
         table-layout: fixed;
-        background-color: transparent;
     }}
     table.remun-hdr td {{
         border: 0.75pt solid #000000;
         padding: 2pt 6pt;
         vertical-align: middle;
-        background-color: transparent;
         line-height: 1.12;
     }}
     table.remun-table {{
@@ -1839,7 +1834,6 @@ def generate_offer_letter_pdf(
         margin-top: 0;
         margin-bottom: 3pt;
         table-layout: fixed;
-        background-color: transparent;
     }}
     table.remun-table td, table.remun-table th {{
         border: 0.75pt solid #000000;
@@ -1847,7 +1841,6 @@ def generate_offer_letter_pdf(
         padding: 1.3pt 5pt;
         vertical-align: middle;
         line-height: 1.1;
-        background-color: transparent;
     }}
     .notes-b {{
         font-size: 8.5pt;
@@ -1923,32 +1916,35 @@ def generate_offer_letter_pdf(
     We are pleased that you will be joining our team. Congratulations and welcome to Knowcraft.
 </p>
 
-<div style="margin-top: 22pt; font-size: 11pt; line-height: 1.35;">
+<p style="margin: 22pt 0 32pt 0; text-align: left; font-size: 11pt; line-height: 1.35;">
     For <strong>Knowcraft Analytics Private Limited</strong>
-    <div style="height: 46pt;"></div>
+</p>
+<p style="margin: 0; text-align: left; font-size: 11pt; line-height: 1.35;">
     ______________________<br>
     Authorized Signatory<br>
     Knowcraft Analytics Private Limited
-</div>
+</p>
 
-<div style="margin-top: 32pt; font-size: 11pt; line-height: 1.35;">
+<p style="margin: 26pt 0 32pt 0; text-align: left; font-size: 11pt; line-height: 1.35;">
     Accepted and agreed to by:
-    <div style="height: 46pt;"></div>
+</p>
+<p style="margin: 0; text-align: left; font-size: 11pt; line-height: 1.35;">
     _______________________<br>
-    {candidate_name}<br>
-    <div style="margin-top: 8pt;">{date_line}</div>
-</div>
+    {candidate_name}
+</p>
+<div style="margin-top: 8pt; font-size: 11pt;">{date_line}</div>
 
 <div class="page-break"></div>
 
 <!-- ════════════════════════ PAGE 3 ════════════════════════ -->
+<p style="margin: 0 0 28pt 0; font-size: 1pt; line-height: 1pt;">&nbsp;</p>
 <table class="offer-table annex-a-table" width="100%" cellpadding="0" cellspacing="0">
     <colgroup>
         <col style="width: 45%;">
         <col style="width: 55%;">
     </colgroup>
     <tr>
-        <td colspan="2" class="navy-hdr text-center">Annexure A</td>
+        <td colspan="2" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Annexure A</td>
     </tr>
     <tr>
         <td width="45%" class="bold" style="width: 45%;">Name:</td>
@@ -1999,7 +1995,7 @@ def generate_offer_letter_pdf(
         <col style="width: 12.5%;">
     </colgroup>
     <tr>
-        <td colspan="3" class="navy-sub" style="font-size: 11pt;">Joining Checklist</td>
+        <td colspan="3" bgcolor="#134F9D" class="navy-sub" style="background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 11pt;">Joining Checklist</td>
     </tr>
     <tr style="font-size: 11pt;">
         <td width="72%" style="width: 72%;">Documents Required</td>
@@ -2059,9 +2055,9 @@ def generate_offer_letter_pdf(
         <col style="width: 24%;">
     </colgroup>
     <tr>
-        <td colspan="2" width="52%" class="navy-sub" style="width: 52%; font-size: 10.5pt;">Details</td>
-        <td width="24%" class="navy-sub" style="width: 24%; font-size: 10.5pt;">Monthly Amount</td>
-        <td width="24%" class="navy-sub" style="width: 24%; font-size: 10.5pt;">Annual Amount</td>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Details</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Monthly Amount</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Annual Amount</td>
     </tr>
     <tr>
         <td width="13%" style="width: 13%;">&nbsp;</td>
@@ -2076,7 +2072,7 @@ def generate_offer_letter_pdf(
         <td width="24%" class="text-right bold" style="width: 24%;">{_fmt_amt(basket_a)}</td>
     </tr>
     <tr>
-        <td rowspan="12" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Basket of<br>Allowances</span></td>
+        <td rowspan="12" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Basket of<br>Allowances</span></td>
         <td width="39%" style="width: 39%;">HRA</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_m)}</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_a)}</td>
@@ -2093,12 +2089,12 @@ def generate_offer_letter_pdf(
     <tr><td width="39%" style="width: 39%;">Children Education Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_a)}</td></tr>
     <tr><td width="39%" style="width: 39%;">Conveyance Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_a)}</td></tr>
     <tr>
-        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">Gross</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(gross_m)}</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(gross_a)}</td>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Gross</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(gross_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(gross_a)}</td>
     </tr>
     <tr>
-        <td rowspan="6" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Employer<br>Contribution</span></td>
+        <td rowspan="6" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Employer<br>Contribution</span></td>
         <td width="39%" style="width: 39%;">PF</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_m)}</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_a)}</td>
@@ -2108,17 +2104,17 @@ def generate_offer_letter_pdf(
     <tr><td width="39%" style="width: 39%;">Gratuity</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_a)}</td></tr>
     <tr><td width="39%" style="width: 39%;">ESIC (Gross*3.25%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_a)}</td></tr>
     <tr>
-        <td width="39%" class="total-row" style="width: 39%;">TOTAL</td>
-        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(emp_total_m)}</td>
-        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(emp_total_a)}</td>
+        <td width="39%" bgcolor="#ECECEC" class="total-row" style="width: 39%; background-color: #ECECEC; font-weight: bold;">TOTAL</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(emp_total_m)}</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(emp_total_a)}</td>
     </tr>
     <tr>
-        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">CTC</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(ctc_m)}</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(ctc_a)}</td>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">CTC</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(ctc_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(ctc_a)}</td>
     </tr>
     <tr>
-        <td rowspan="4" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Employee<br>Contribution</span></td>
+        <td rowspan="4" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Employee<br>Contribution</span></td>
         <td width="39%" style="width: 39%;">PT</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_m)}</td>
         <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_a)}</td>
@@ -2126,14 +2122,14 @@ def generate_offer_letter_pdf(
     <tr><td width="39%" style="width: 39%;">PF</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_a)}</td></tr>
     <tr><td width="39%" style="width: 39%;">ESIC (Gross*0.75%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_a)}</td></tr>
     <tr>
-        <td width="39%" class="total-row" style="width: 39%;">TOTAL</td>
-        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(ee_total_m)}</td>
-        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(ee_total_a)}</td>
+        <td width="39%" bgcolor="#ECECEC" class="total-row" style="width: 39%; background-color: #ECECEC; font-weight: bold;">TOTAL</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(ee_total_m)}</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(ee_total_a)}</td>
     </tr>
     <tr>
-        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">Net Salary</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(net_m)}</td>
-        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(net_a)}</td>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Net Salary</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(net_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(net_a)}</td>
     </tr>
 </table>
 

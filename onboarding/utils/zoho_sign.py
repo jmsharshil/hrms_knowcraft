@@ -1102,13 +1102,16 @@ def _has_zoho_oauth_config():
 def _extract_offer_signature_field_rects(pdf_bytes):
     """
     Locate HR Signature, Candidate Signature, and Sign Date coordinates on the
-    generated Offer Letter PDF (Page 2 by default), falling back to Letter defaults.
+    generated Offer Letter PDF (Page 2 by default), using compact Zoho box sizes
+    clamped safely between heading text and the signature underline.
     """
+    sig_w, sig_h = 105, 20
+    date_w_px, date_h_px = 90, 14
     rects = {
         "page_no": 1,
-        "hr_sig": {"x_coord": 71, "y_coord": 298, "abs_width": 120, "abs_height": 38},
-        "cand_sig": {"x_coord": 71, "y_coord": 436, "abs_width": 120, "abs_height": 38},
-        "sign_date": {"x_coord": 105, "y_coord": 516, "abs_width": 95, "abs_height": 15},
+        "hr_sig": {"x_coord": 71, "y_coord": 324, "abs_width": sig_w, "abs_height": sig_h},
+        "cand_sig": {"x_coord": 71, "y_coord": 462, "abs_width": sig_w, "abs_height": sig_h},
+        "sign_date": {"x_coord": 105, "y_coord": 516, "abs_width": date_w_px, "abs_height": date_h_px},
     }
     try:
         import io
@@ -1131,17 +1134,35 @@ def _extract_offer_signature_field_rects(pdf_bytes):
                 )
                 if len(underlines) >= 2:
                     hr_line, cand_line = underlines[0], underlines[1]
+                    hr_above = [
+                        w for w in words
+                        if (hr_line["top"] - 80) <= w["top"] < (hr_line["top"] - 4)
+                    ]
+                    hr_anchor_bottom = max((w["bottom"] for w in hr_above), default=0)
+                    hr_y = int(round(hr_line["top"] - 17))
+                    if hr_anchor_bottom:
+                        hr_y = max(int(round(hr_anchor_bottom + 4)), hr_y)
+
+                    cand_above = [
+                        w for w in words
+                        if (hr_line["bottom"] + 4) < w["top"] < (cand_line["top"] - 4)
+                    ]
+                    cand_anchor_bottom = max((w["bottom"] for w in cand_above), default=0)
+                    cand_y = int(round(cand_line["top"] - 17))
+                    if cand_anchor_bottom:
+                        cand_y = max(int(round(cand_anchor_bottom + 4)), cand_y)
+
                     rects["hr_sig"] = {
                         "x_coord": max(40, int(round(hr_line["x0"]))),
-                        "y_coord": max(40, int(round(hr_line["top"] - 45))),
-                        "abs_width": 120,
-                        "abs_height": 38,
+                        "y_coord": max(40, hr_y),
+                        "abs_width": sig_w,
+                        "abs_height": sig_h,
                     }
                     rects["cand_sig"] = {
                         "x_coord": max(40, int(round(cand_line["x0"]))),
-                        "y_coord": max(40, int(round(cand_line["top"] - 44))),
-                        "abs_width": 120,
-                        "abs_height": 38,
+                        "y_coord": max(40, cand_y),
+                        "abs_width": sig_w,
+                        "abs_height": sig_h,
                     }
                 cand_top_bound = underlines[1]["top"] if len(underlines) >= 2 else 0
                 date_words = [
@@ -1152,9 +1173,9 @@ def _extract_offer_signature_field_rects(pdf_bytes):
                     date_w = date_words[0]
                     rects["sign_date"] = {
                         "x_coord": int(round(date_w["x1"] + 5)),
-                        "y_coord": max(40, int(round(date_w["top"] - 2))),
-                        "abs_width": 95,
-                        "abs_height": 15,
+                        "y_coord": max(40, int(round(date_w["top"] - 1))),
+                        "abs_width": date_w_px,
+                        "abs_height": date_h_px,
                     }
                 break
     except Exception:
