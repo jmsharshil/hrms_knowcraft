@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,6 +12,8 @@ from onboarding.utils.stage_transition_rules import validate_transition
 from onboarding.utils.zoho_sign import (
     ZohoSignDispatchError,
     _build_template_actions,
+    _create_zoho_offer_pdf_request,
+    _extract_offer_signature_field_rects,
     build_offer_letter_v2_prefill,
     build_salary_annexure_v2_prefill,
     send_offer_letter_v2_zoho,
@@ -128,7 +131,12 @@ class AnnexureApprovalOfferDispatchTests(SimpleTestCase):
         self.assertTrue(response.data["result"]["already_sent"])
         mock_send_offer.assert_not_called()
 
-    @override_settings(ZOHO_OFFER_LETTER_TEMPLATE_ID=None)
+    @override_settings(
+        ZOHO_OFFER_LETTER_TEMPLATE_ID=None,
+        ZOHO_REFRESH_TOKEN="",
+        ZOHO_CLIENT_ID="",
+        ZOHO_CLIENT_SECRET="",
+    )
     @patch("onboarding.utils.pdf_maker.generate_offer_letter_pdf")
     def test_zoho_only_mode_does_not_fall_back_to_local_pdf(self, mock_generate_pdf):
         candidate = SimpleNamespace(
@@ -356,10 +364,14 @@ class AnnexureApprovalOfferDispatchTests(SimpleTestCase):
         single_actions = _build_template_actions(tpl_single_generic, candidate, " zeelsh@example.com ")
         self.assertEqual(single_actions[0]["recipient_email"], "zeelsh@example.com")
 
-    @override_settings(ZOHO_OFFER_LETTER_TEMPLATE_ID="tpl-123")
-    @patch("onboarding.utils.zoho_sign.resolve_branch_location", return_value=("Ahmedabad", "14th Floor, Venus Stratum, Ahmedabad"))
-    @patch("onboarding.utils.zoho_sign._create_zoho_template_document", side_effect=RuntimeError("Zoho 400 invalid field"))
-    def test_zoho_only_preserves_underlying_error_detail(self, _mock_create, _mock_branch):
+    @override_settings(
+        ZOHO_OFFER_LETTER_TEMPLATE_ID="tpl-123",
+        ZOHO_REFRESH_TOKEN="rt",
+        ZOHO_CLIENT_ID="cid",
+        ZOHO_CLIENT_SECRET="sec",
+    )
+    @patch("onboarding.utils.zoho_sign._create_zoho_offer_pdf_request", side_effect=RuntimeError("Zoho 400 invalid field"))
+    def test_zoho_only_preserves_underlying_error_detail(self, _mock_create):
         candidate = SimpleNamespace(
             candidate_name="Test Candidate",
             candidate_email="  candidate@example.com  ",
@@ -373,17 +385,20 @@ class AnnexureApprovalOfferDispatchTests(SimpleTestCase):
             send_offer_letter_v2_zoho(candidate, zoho_only=True)
         self.assertIn("Zoho 400 invalid field", str(ctx.exception))
 
-    @override_settings(ZOHO_OFFER_LETTER_TEMPLATE_ID="tpl-123")
+    @override_settings(
+        ZOHO_OFFER_LETTER_TEMPLATE_ID="tpl-123",
+        ZOHO_REFRESH_TOKEN="rt",
+        ZOHO_CLIENT_ID="cid",
+        ZOHO_CLIENT_SECRET="sec",
+    )
     @patch("onboarding.utils.zoho_sign.automation_engine", return_value=(True, None))
     @patch("onboarding.utils.zoho_sign.download_zoho_sign_pdf", side_effect=RuntimeError("skip download"))
-    @patch("onboarding.utils.zoho_sign.build_offer_letter_v2_prefill", return_value={})
-    @patch("onboarding.utils.zoho_sign._create_zoho_template_document")
+    @patch("onboarding.utils.zoho_sign._create_zoho_offer_pdf_request")
     @patch("onboarding.utils.zoho_sign.OfferDocument")
     def test_send_offer_letter_preserves_terminal_offer_history(
         self,
         mock_offer_cls,
         mock_create_doc,
-        _mock_prefill,
         _mock_dl,
         mock_engine,
     ):
@@ -408,10 +423,166 @@ class AnnexureApprovalOfferDispatchTests(SimpleTestCase):
 
         res = send_offer_letter_v2_zoho(candidate, zoho_only=True)
 
+        self.assertEqual(res["mode"], "zoho_pdf")
         self.assertEqual(res["document_id"], "doc-999")
         mock_offer_cls.assert_called_once_with(application=candidate)
         new_offer_instance.save.assert_called_once()
         mock_engine.assert_called_once_with(candidate, "approved_annexure", "offer_sent")
+
+    @patch("onboarding.utils.zoho_sign.requests.put")
+    @patch("onboarding.utils.zoho_sign.requests.post")
+    @patch("onboarding.utils.zoho_sign.requests.get")
+    @patch("onboarding.utils.zoho_sign.get_access_token", return_value="tok-123")
+    def test_create_zoho_offer_pdf_request_uploads_rendered_pdf_and_attaches_fields(
+        self,
+        _mock_tok,
+        mock_get,
+        mock_post,
+        mock_put,
+    ):
+        mock_get.return_value = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "templates": {
+                    "expiration_days": 7,
+                    "reminder_period": 1,
+                    "actions": [
+                        {
+                            "role": "HR",
+                            "recipient_name": "Nikita Kulabker",
+                            "recipient_email": "nkulabker@knowcraft.in",
+                            "action_type": "SIGN",
+                            "signing_order": 1,
+                        },
+                        {
+                            "role": "Candidate",
+                            "recipient_name": "",
+                            "recipient_email": "",
+                            "action_type": "SIGN",
+                            "signing_order": 2,
+                        },
+                    ],
+                }
+            },
+        )
+        mock_post.side_effect = [
+            SimpleNamespace(
+                status_code=200,
+                text="ok",
+                json=lambda: {
+                    "requests": {
+                        "request_id": "req-direct-1",
+                        "document_ids": [{"document_id": "doc-direct-1"}],
+                        "actions": [
+                            {"action_id": "act-hr", "signing_order": 1, "action_type": "SIGN"},
+                            {"action_id": "act-cand", "signing_order": 2, "action_type": "SIGN"},
+                        ],
+                    }
+                },
+            ),
+            SimpleNamespace(
+                status_code=200,
+                text="ok",
+                json=lambda: {
+                    "code": 0,
+                    "requests": {
+                        "request_id": "req-direct-1",
+                        "document_ids": [{"document_id": "doc-direct-1"}],
+                        "request_status": "inprogress",
+                    },
+                },
+            ),
+        ]
+        mock_put.return_value = SimpleNamespace(
+            status_code=200,
+            text="ok",
+            json=lambda: {"code": 0, "requests": {"request_id": "req-direct-1"}},
+        )
+
+        job = SimpleNamespace(
+            designation=SimpleNamespace(name="Advanced Analyst"),
+            department=SimpleNamespace(name="Valuation & Advisory"),
+            location="Indore",
+            mrf=SimpleNamespace(
+                designation=SimpleNamespace(name="Advanced Analyst"),
+                department=SimpleNamespace(name="Valuation & Advisory"),
+                location="Indore",
+            ),
+        )
+        candidate = SimpleNamespace(
+            candidate_name="Zeelsh Sonagara",
+            candidate_email="zeelsh@example.com",
+            address="Ahmedabad, Gujarat",
+            location="Indore",
+            joining_date=None,
+            salary_annexure=None,
+            job=job,
+            onboarding_form=None,
+        )
+
+        res = _create_zoho_offer_pdf_request(
+            candidate=candidate,
+            annexure=None,
+            branch_address="17-B Ratan Bag Colony, Airport Road, Near Super Corridor, Indore, Madhya Pradesh - 452005",
+            recipient_email="zeelsh@example.com",
+            request_name="Offer Letter - Zeelsh Sonagara",
+            is_quicksend=True,
+            template_id="tpl-123",
+        )
+
+        self.assertEqual(res["requests"]["request_id"], "req-direct-1")
+        create_call = mock_post.call_args_list[0]
+        uploaded_file_tuple = create_call.kwargs["files"]["file"]
+        pdf_bytes = uploaded_file_tuple[1]
+        rects = _extract_offer_signature_field_rects(pdf_bytes)
+        self.assertEqual(rects["page_no"], 1)
+
+        put_payload = json.loads(mock_put.call_args.kwargs["data"]["data"])
+        put_actions = put_payload["requests"]["actions"]
+        self.assertEqual([f["field_label"] for f in put_actions[0]["fields"]], ["HR Signature"])
+        self.assertEqual(
+            [f["field_label"] for f in put_actions[1]["fields"]],
+            ["Candidate Signature", "Sign Date"],
+        )
+        self.assertNotIn("time_zone_offset", put_actions[1]["fields"][1])
+        self.assertTrue(mock_post.call_args_list[1].args[0].endswith("/requests/req-direct-1/submit"))
+
+    @patch("onboarding.utils.zoho_sign.requests.put")
+    @patch("onboarding.utils.zoho_sign.requests.post")
+    @patch("onboarding.utils.zoho_sign.get_access_token", return_value="tok-123")
+    @patch("onboarding.utils.pdf_maker.generate_offer_letter_pdf", return_value=("offer.pdf", b"%PDF-mock", "application/pdf"))
+    def test_create_zoho_offer_pdf_request_deletes_draft_if_field_attach_fails(
+        self,
+        _mock_pdf,
+        _mock_tok,
+        mock_post,
+        mock_put,
+    ):
+        mock_post.return_value = SimpleNamespace(
+            status_code=200,
+            text="ok",
+            json=lambda: {
+                "requests": {
+                    "request_id": "req-err-1",
+                    "document_ids": [{"document_id": "doc-err-1"}],
+                    "actions": [{"action_id": "act-1", "signing_order": 1, "action_type": "SIGN"}],
+                }
+            },
+        )
+        mock_put.side_effect = [
+            SimpleNamespace(status_code=400, text="bad field"),
+            SimpleNamespace(status_code=200, text="deleted"),
+        ]
+        candidate = SimpleNamespace(candidate_name="Test", salary_annexure=None)
+
+        with self.assertRaises(ValueError):
+            _create_zoho_offer_pdf_request(
+                candidate=candidate,
+                recipient_email="test@example.com",
+                request_name="Offer Letter - Test",
+            )
+
+        self.assertTrue(mock_put.call_args_list[1].args[0].endswith("/requests/req-err-1/delete"))
 
     @patch("onboarding.utils.zoho_sign.resolve_branch_location", return_value=("Ahmedabad", "14th Floor, Venus Stratum"))
     def test_prefill_builders_execute_without_name_error_and_default_blanks(self, _mock_branch):

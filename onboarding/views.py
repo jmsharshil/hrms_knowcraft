@@ -714,13 +714,13 @@ class SendApprovalNoteAPIView(APIView):
     def get(self, request):
         user = request.user
 
-        if user.role in ["hr_manager", "admin"]:
-            # See all approval notes
+        if user.role in ["hr", "hr_manager", "admin"]:
+            # All HRs, HR managers, and admins can see all approval notes
             approval_notes = ApprovalNote.objects.all()
 
-        elif user.role == "hr":
-            # HR sees only notes created by them
-            approval_notes = ApprovalNote.objects.filter(Q(created_by=user) | Q(candidate__job__assigned_internal_hrs=user))
+        # elif user.role == "hr":
+        #     # HR sees only notes created by them
+        #     approval_notes = ApprovalNote.objects.filter(Q(created_by=user) | Q(candidate__job__assigned_internal_hrs=user))
 
         else:
             # Default: manager sees notes assigned to them
@@ -1148,11 +1148,22 @@ Knowcraft Analytics Private Limited
         except ApprovalNote.DoesNotExist:
             return Response({"detail": "Approval note not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if approval_note.created_by != user and user.role != 'admin':
-            return Response(
-                {"detail": "You can only update notes you created."},
-                status=status.HTTP_403_FORBIDDEN
+        job = approval_note.candidate.job
+        if user.role not in ['admin', 'hr_manager'] and getattr(job, 'is_private', False):
+            has_private_access = (
+                approval_note.created_by_id == user.id
+                or job.posted_by_id == user.id
+                or job.assigned_to_internal_hr_id == user.id
+                or job.assigned_to_consultancy_id == user.id
+                or job.selected_viewers.filter(id=user.id).exists()
+                or job.assigned_internal_hrs.filter(id=user.id).exists()
+                or job.assigned_consultancies.filter(id=user.id).exists()
             )
+            if not has_private_access:
+                return Response(
+                    {"detail": "You do not have permission to update this private approval note."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
         # Allowed editable fields
         editable_fields = {

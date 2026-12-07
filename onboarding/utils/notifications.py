@@ -1,6 +1,8 @@
 # notifications.py
 import logging
+import re
 from typing import Optional, Dict, Any
+from django.core.exceptions import ObjectDoesNotExist
 from .pdf_maker import generate_offer_letter
 from .sender import send_email, send_text
 from .templates import HTML_TEMPLATES
@@ -719,22 +721,22 @@ Knowcraft Analytics Private Limited""",
     # --------------------------------------------------------------
     # POST-JOINING STAGES (Triggered by onboarding_tasks.py cron)
     # --------------------------------------------------------------
-    "welcome_joining": {
-        "email": {
-            "subject": "Welcome to the Knowcraft Family! Your Joining Day is Almost Here.",
-            "text": (
-                "We are thrilled to welcome you to Knowcraft Analytics! "
-                "Your joining date is just around the corner. "
-                "Please ensure you have all your original documents ready. "
-                "Our team will be there to assist you throughout the day."
-            ),
-        },
-        "sms": (
-            "Dear {candidate.candidate_name}, your joining date at Knowcraft Analytics for the position of {candidate.job.designation.name} ({candidate.job.department.name}) is just 2 days away! "
-            "Please carry all original documents. We look forward to seeing you."
-        ),
-        "log": "Pre-joining welcome sent to {candidate.candidate_email}",
-    },
+    # "welcome_joining": {
+    #     "email": {
+    #         "subject": "Welcome to the Knowcraft Family! Your Joining Day is Almost Here.",
+    #         "text": (
+    #             "We are thrilled to welcome you to Knowcraft Analytics! "
+    #             "Your joining date is just around the corner. "
+    #             "Please ensure you have all your original documents ready. "
+    #             "Our team will be there to assist you throughout the day."
+    #         ),
+    #     },
+    #     "sms": (
+    #         "Dear {candidate.candidate_name}, your joining date at Knowcraft Analytics for the position of {candidate.job.designation.name} ({candidate.job.department.name}) is just 2 days away! "
+    #         "Please carry all original documents. We look forward to seeing you."
+    #     ),
+    #     "log": "Pre-joining welcome sent to {candidate.candidate_email}",
+    # },
     "d45_call_candidate_reminder": {
         "email": {
             "subject": "Catch Up call: {candidate.candidate_name}",
@@ -940,6 +942,10 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
     except Exception as e:
         logger.error("Error checking privacy status in notify_candidate: %s", e)
 
+    if stage == "welcome_joining":
+        logger.info("Routing legacy 'welcome_joining' stage to send_welcome_email (welcome_wfo/welcome_wfh only).")
+        return send_welcome_email(candidate=candidate, cc=cc)
+
     cfg = _NOTIFICATION_MAP.get(stage)
     if not cfg:
         logger.warning("No notification config for stage '%s'", stage)
@@ -1061,6 +1067,17 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                 if not recipient_email:
                     logger.warning(f"No work_email found for candidate {getattr(candidate, 'id', 'unknown')} for stage {stage}. Skipping.")
                     return False
+            elif stage in ['welcome_wfo', 'welcome_wfh']:
+                try:
+                    onboarding_form = getattr(candidate, 'onboarding_form', None)
+                except ObjectDoesNotExist:
+                    onboarding_form = None
+                recipient_email = (
+                    getattr(candidate, 'candidate_email', None)
+                    or getattr(onboarding_form, 'personal_email_id', None)
+                    or getattr(candidate, 'work_email', None)
+                    or ''
+                ).strip()
             else:
                 recipient_email = (getattr(candidate, 'work_email', None) or getattr(candidate, 'candidate_email', None) or '').strip()
 
@@ -1075,9 +1092,17 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     "feedback_link": feedback_link,
                     **extra_context
                 }
+                if stage in ("welcome_wfo", "welcome_wfh"):
+                    template_context.setdefault("reporting_time", "10:30 AM")
+                    template_context.setdefault("office_address", resolve_welcome_office_address(candidate))
+                    template_context.setdefault("hr_contact_details", "Team HR (hr@knowcraft.in)")
+                try:
+                    has_onboarding_form = getattr(candidate, 'onboarding_form', None) is not None
+                except ObjectDoesNotExist:
+                    has_onboarding_form = False
                 # For onboarding emails, CC should be internal HRs, not talent@knowcraft.in
                 is_onboarding_stage = bool(
-                    hasattr(candidate, 'onboarding_form') and 
+                    has_onboarding_form and 
                     stage in [
                         "welcome_wfo", "welcome_wfh", "hr_handbook", "culture_values",
                         "posh_policy", "chatbot_manual", "kai_mascot", "d5_document_verification",
@@ -1582,13 +1607,15 @@ Knowcraft Analytics Private Limited""",
         "sms": "Please complete the 30-day HOD senior survey for new joiner {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "schedule_checkin_call_reminder": {
-        "receivers": ["hr", "department_head"],
+        "receivers": ["hr"],
+        "cc_roles": ["department_head"],
         "subject": "Action Required: Schedule 45-Day Check-In Call",
         "body": "Please schedule the 45-day check-in call with {candidate.candidate_name} via Microsoft Teams and update the HRMS flag.",
         "sms": "Schedule 45-day check-in for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "schedule_final_review_reminder": {
-        "receivers": ["hr", "department_head"],
+        "receivers": ["hr"],
+        "cc_roles": ["department_head"],
         "subject": "Action Required: Schedule 90-Day Final Review",
         "body": "Please schedule the 90-day final review call with {candidate.candidate_name}. Mark as complete in HRMS to close onboarding.",
         "sms": "Schedule 90-day final review for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
@@ -1943,10 +1970,12 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
                     getattr(candidate, 'candidate_name', candidate))
         return False
 
-    recievers = NOTIFY_INTERNAL_MAP[stage]['receivers']
-    raw_subject = NOTIFY_INTERNAL_MAP[stage]['subject']
-    raw_body = NOTIFY_INTERNAL_MAP[stage]['body']
-    base_sms_text = NOTIFY_INTERNAL_MAP[stage]['sms']
+    stage_cfg = NOTIFY_INTERNAL_MAP[stage]
+    recievers = stage_cfg['receivers']
+    cc_roles = stage_cfg.get('cc_roles', [])
+    raw_subject = stage_cfg['subject']
+    raw_body = stage_cfg['body']
+    base_sms_text = stage_cfg['sms']
 
     # Resolve {candidate.xxx} placeholders in subject and body
     try:
@@ -1968,9 +1997,18 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
         recievers,
         strict_hod_email=strict_hod_email,
     )
+    cc_role_emails = (
+        resolve_internal_emails(
+            candidate,
+            cc_roles,
+            strict_hod_email=strict_hod_email,
+        )
+        if cc_roles
+        else []
+    )
     to_phones = resolve_internal_phones(candidate, recievers)
 
-    if not to_emails and not strict_hod_email:
+    if not to_emails and (not strict_hod_email or cc_roles):
         logger.info(f"No internal email recipients resolved for stage {stage}. Falling back to active hr_manager users.")
         try:
             from accounts.models import User
@@ -2029,12 +2067,21 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
             )
 
             onboarding_cc = [c for c in (cc or []) if c and c.lower() != "talent@knowcraft.in"]
+            seen_cc = {c.lower() for c in onboarding_cc}
+            extra_cc_emails = []
             try:
-                for hr_e in resolve_internal_emails(candidate, ["hr"]):
-                    if hr_e and hr_e.lower() != (email or "").lower() and hr_e not in onboarding_cc:
-                        onboarding_cc.append(hr_e)
+                extra_cc_emails.extend(resolve_internal_emails(candidate, ["hr"]))
             except Exception as _hr_err:
                 logger.warning(f"Could not resolve internal HRs for notify_internal CC: {_hr_err}")
+            extra_cc_emails.extend(cc_role_emails)
+            for cc_e in extra_cc_emails:
+                if (
+                    cc_e
+                    and cc_e.lower() != (email or "").lower()
+                    and cc_e.lower() not in seen_cc
+                ):
+                    onboarding_cc.append(cc_e)
+                    seen_cc.add(cc_e.lower())
 
             send_email(
                 email,
@@ -2071,14 +2118,56 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
         return False
 
 
-def send_welcome_email(candidate: Any, work_type: str = "WFO", reporting_time: str = "09:30 AM", office_address: str = "Knowcraft Analytics Office", hr_contact_details: str = "Team HR (hr@knowcraftanalytics.com)", cc: list = None) -> bool:
+def resolve_welcome_work_type(candidate: Any, work_type: Optional[str] = None) -> str:
+    if work_type is not None and str(work_type).strip():
+        return str(work_type)
+    try:
+        onboarding_form = getattr(candidate, 'onboarding_form', None)
+    except ObjectDoesNotExist:
+        onboarding_form = None
+    work_from = (getattr(onboarding_form, 'work_from', None) or '').strip()
+    if work_from and work_from.lower() not in {"n/a", "na", "none", "-", "—"}:
+        return work_from
+    job = getattr(candidate, 'job', None)
+    return (getattr(job, 'job_type', None) or 'WFO') if job else 'WFO'
+
+
+def resolve_welcome_office_address(candidate: Any, default: str = "Gurugram") -> str:
+    try:
+        onboarding_form = getattr(candidate, 'onboarding_form', None)
+    except ObjectDoesNotExist:
+        onboarding_form = None
+    if onboarding_form and getattr(onboarding_form, 'center_office_location', None):
+        return onboarding_form.center_office_location
+    try:
+        from onboarding.models import ApprovalNote
+        an = ApprovalNote.objects.filter(candidate=candidate, status='approved').last()
+        if an and an.payload.get('mrf', {}).get('location'):
+            return an.payload['mrf']['location']
+    except Exception as e:
+        logger.error(f"Failed to fetch location for welcome email: {e}")
+    job = getattr(candidate, 'job', None)
+    if job and hasattr(job, 'mrf') and getattr(job.mrf, 'location', None):
+        return job.mrf.location
+    return default
+
+
+def resolve_welcome_stage(work_type: Optional[str]) -> str:
+    """Resolve welcome email template stage strictly to 'welcome_wfh' or 'welcome_wfo'."""
+    normalized = re.sub(r"[\s-]+", "_", str(work_type or "").strip().upper())
+    return "welcome_wfh" if normalized in {"WFH", "WORK_FROM_HOME", "HOME", "REMOTE"} else "welcome_wfo"
+
+
+def send_welcome_email(candidate: Any, work_type: Optional[str] = None, reporting_time: str = "10:30 AM", office_address: Optional[str] = None, hr_contact_details: str = "Team HR (hr@knowcraft.in)", cc: list = None) -> bool:
     """
-    Sends Welcome Email to candidate based on work arrangement (WFO vs WFH).
+    Sends Welcome Email to candidate using strictly 'welcome_wfo' or 'welcome_wfh'.
     """
-    stage = "welcome_wfh" if str(work_type).upper() in ["WFH", "WORK_FROM_HOME", "HOME", "REMOTE"] else "welcome_wfo"
+    resolved_work_type = resolve_welcome_work_type(candidate, work_type)
+    stage = resolve_welcome_stage(resolved_work_type)
+    resolved_address = office_address if office_address is not None else resolve_welcome_office_address(candidate)
     extra_context = {
         "reporting_time": reporting_time,
-        "office_address": office_address,
+        "office_address": resolved_address,
         "hr_contact_details": hr_contact_details,
     }
     return notify_candidate(candidate=candidate, stage=stage, cc=cc, extra_context=extra_context)

@@ -2724,7 +2724,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">
                                     Action Required: 45-Day Check-In Call
                                 </h2>
-                                <p style="margin:0 0 16px 0;">Dear HR/HOD,</p>
+                                <p style="margin:0 0 16px 0;">Dear HR Team,</p>
                                 <p style="margin:0 0 16px 0;">
                                     This is an automated reminder to schedule the 45-day check-in call for candidate <strong>{{candidate.candidate_name}}</strong>.
                                 </p>
@@ -2785,7 +2785,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">
                                     Action Required: 90-Day Final Review
                                 </h2>
-                                <p style="margin:0 0 16px 0;">Dear HR/HOD,</p>
+                                <p style="margin:0 0 16px 0;">Dear HR Team,</p>
                                 <p style="margin:0 0 16px 0;">
                                     This is an automated reminder to schedule the 90-day final review call for candidate <strong>{{candidate.candidate_name}}</strong>.
                                 </p>

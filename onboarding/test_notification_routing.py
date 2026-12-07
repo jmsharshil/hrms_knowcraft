@@ -5,16 +5,20 @@ from unittest.mock import call, patch
 from django.test import SimpleTestCase
 
 from onboarding.utils.notifications import (
+    _NOTIFICATION_MAP,
     NOTIFY_INTERNAL_MAP,
     resolve_internal_emails,
+    resolve_welcome_stage,
     format_notification_text,
+    notify_candidate,
+    send_welcome_email,
 )
 from onboarding.utils.onboarding_tasks import (
     _send_manager_assignment_reminders,
     remind_call_owners_for_missing_materials,
 )
 
-from onboarding.utils.templates import NOTIFY_INTERNAL_HTML_TEMPLATES
+from onboarding.utils.templates import HTML_TEMPLATES, NOTIFY_INTERNAL_HTML_TEMPLATES
 
 
 class OnboardingNotificationRoutingTests(SimpleTestCase):
@@ -305,3 +309,280 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
             result, "",
             "Invalid nested paths should render as empty string via SafeWrapper (no exception)",
         )
+
+    @patch("onboarding.utils.onboarding_tasks.send_welcome_email", return_value=True)
+    @patch("onboarding.models.ApprovalNote")
+    @patch("onboarding.utils.onboarding_tasks._send_manager_assignment_reminders")
+    @patch("onboarding.utils.onboarding_tasks.notify_internal")
+    @patch("onboarding.utils.onboarding_tasks.create_milestone_tasks")
+    @patch("onboarding.utils.onboarding_tasks.remind_call_owners_for_missing_materials")
+    def test_welcome_email_triggers_two_days_before_joining_in_admin_check(
+        self, mock_remind, mock_tasks, mock_notify, mock_manager, mock_approvalnote, mock_send_welcome
+    ):
+        from onboarding.utils.onboarding_tasks import run_onboarding_check_for_candidate
+
+        candidate = SimpleNamespace(
+            pk=uuid.uuid4(),
+            candidate_name="DOJ Minus Two Tester",
+            candidate_email="doj2@example.com",
+            status="joining_pending",
+            joining_date="2026-05-15",
+            is_doj_minus_15_triggered=False,
+            is_doj_minus_7_triggered=False,
+            is_doj_minus_2_triggered=False,
+            is_doj_0_triggered=False,
+            work_email="doj2@knowcraft.in",
+            onboarding_form=SimpleNamespace(
+                center_office_location="Ahmedabad",
+                work_from="Work From Home",
+            ),
+            job=SimpleNamespace(job_type="work_from_office", is_private=False, mrf=SimpleNamespace()),
+            refresh_from_db=lambda *args, **kwargs: None,
+            save=lambda *args, **kwargs: None,
+        )
+
+        with patch("onboarding.utils.onboarding_tasks.get_days_until_joining") as mock_days:
+            mock_days.return_value = 3
+            run_onboarding_check_for_candidate(candidate)
+            mock_send_welcome.assert_not_called()
+            self.assertFalse(candidate.is_doj_minus_2_triggered)
+
+            mock_days.return_value = 2
+            run_onboarding_check_for_candidate(candidate)
+            mock_send_welcome.assert_called_once_with(
+                candidate,
+                work_type="Work From Home",
+                reporting_time="10:30 AM",
+                office_address="Ahmedabad",
+                hr_contact_details="Team HR (hr@knowcraft.in)",
+                cc=[],
+            )
+            self.assertTrue(candidate.is_doj_minus_2_triggered)
+
+            mock_days.return_value = 0
+            run_onboarding_check_for_candidate(candidate)
+            mock_send_welcome.assert_called_once()
+
+    @patch("onboarding.utils.onboarding_tasks.send_welcome_email", return_value=True)
+    @patch("onboarding.models.ApprovalNote")
+    @patch("onboarding.utils.onboarding_tasks.JobApplication.objects.filter")
+    @patch("onboarding.utils.onboarding_tasks.notify_internal")
+    @patch("onboarding.utils.onboarding_tasks.create_milestone_tasks")
+    @patch("onboarding.utils.onboarding_tasks.remind_call_owners_for_missing_materials")
+    @patch("onboarding.utils.joining_check.run_joining_date_check")
+    def test_daily_onboarding_check_sends_welcome_email_at_doj_minus_2(
+        self,
+        mock_joining_check,
+        mock_remind,
+        mock_tasks,
+        mock_notify,
+        mock_filter,
+        mock_approvalnote,
+        mock_send_welcome,
+    ):
+        from onboarding.utils.onboarding_tasks import daily_onboarding_check
+
+        candidate = SimpleNamespace(
+            pk=uuid.uuid4(),
+            candidate_name="Daily Cron Tester",
+            candidate_email="cron@example.com",
+            status="joining_pending",
+            joining_date="2026-05-15",
+            is_doj_minus_15_triggered=True,
+            is_doj_minus_7_triggered=True,
+            is_doj_minus_2_triggered=False,
+            is_doj_0_triggered=False,
+            is_joining_day_manager_email_sent=False,
+            work_email="",
+            onboarding_form=SimpleNamespace(
+                center_office_location="Gurugram",
+                work_from="",
+            ),
+            job=SimpleNamespace(job_type="work_from_home", is_private=False, mrf=SimpleNamespace()),
+            refresh_from_db=lambda *args, **kwargs: None,
+            save=lambda *args, **kwargs: None,
+        )
+        mock_filter.return_value = [candidate]
+
+        with patch("onboarding.utils.onboarding_tasks.get_days_until_joining") as mock_days:
+            mock_days.return_value = 3
+            daily_onboarding_check()
+            mock_send_welcome.assert_not_called()
+
+            mock_days.return_value = 2
+            daily_onboarding_check()
+            mock_send_welcome.assert_called_once_with(
+                candidate,
+                work_type="work_from_home",
+                reporting_time="10:30 AM",
+                office_address="Gurugram",
+                hr_contact_details="Team HR (hr@knowcraft.in)",
+                cc=[],
+            )
+            self.assertTrue(candidate.is_doj_minus_2_triggered)
+
+    def test_welcome_email_uses_only_welcome_wfo_or_welcome_wfh(self):
+        self.assertNotIn("welcome_joining", _NOTIFICATION_MAP)
+        self.assertNotIn("welcome_joining", HTML_TEMPLATES)
+
+        self.assertEqual(resolve_welcome_stage("work_from_office"), "welcome_wfo")
+        self.assertEqual(resolve_welcome_stage("WFO"), "welcome_wfo")
+        self.assertEqual(resolve_welcome_stage("Hybrid"), "welcome_wfo")
+        self.assertEqual(resolve_welcome_stage("work_from_home"), "welcome_wfh")
+        self.assertEqual(resolve_welcome_stage("Work From Home"), "welcome_wfh")
+        self.assertEqual(resolve_welcome_stage("work-from-home"), "welcome_wfh")
+        self.assertEqual(resolve_welcome_stage("WFH"), "welcome_wfh")
+        self.assertEqual(resolve_welcome_stage("remote"), "welcome_wfh")
+
+        candidate = SimpleNamespace(
+            id=uuid.uuid4(),
+            candidate_name="Welcome Template Tester",
+            candidate_email="personal@example.com",
+            work_email="corp@knowcraft.in",
+            joining_date="2026-05-15",
+            onboarding_form=SimpleNamespace(
+                center_office_location="Ahmedabad",
+                work_from="Work From Home",
+                personal_email_id="personal@example.com",
+            ),
+            job=SimpleNamespace(
+                job_type="work_from_office",
+                is_private=False,
+                department=SimpleNamespace(name="Engineering"),
+                designation=SimpleNamespace(name="Analyst"),
+                mrf=SimpleNamespace(location="Ahmedabad"),
+            ),
+        )
+
+        with patch("onboarding.utils.notifications.resolve_internal_emails", return_value=[]), \
+             patch("onboarding.utils.notifications.send_email") as mock_send_email:
+            send_welcome_email(candidate)
+            mock_send_email.assert_called_once()
+            self.assertEqual(mock_send_email.call_args.kwargs["to"], "personal@example.com")
+            self.assertIn("remote work setup", mock_send_email.call_args.kwargs["text"])
+
+            mock_send_email.reset_mock()
+            candidate.onboarding_form.work_from = "Hybrid"
+            send_welcome_email(candidate)
+            mock_send_email.assert_called_once()
+            self.assertEqual(mock_send_email.call_args.kwargs["to"], "personal@example.com")
+            self.assertIn("work-from-office arrangement", mock_send_email.call_args.kwargs["template"])
+
+            mock_send_email.reset_mock()
+            notify_candidate(candidate, "welcome_joining")
+            mock_send_email.assert_called_once()
+            self.assertIn("work-from-office arrangement", mock_send_email.call_args.kwargs["template"])
+
+    def test_45_and_90_day_call_reminders_send_to_hr_and_cc_hod(self):
+        from onboarding.utils.notifications import notify_internal
+
+        hr_user = SimpleNamespace(email="assigned_hr@example.com")
+        candidate = SimpleNamespace(
+            id=uuid.uuid4(),
+            candidate_name="Milestone Call Candidate",
+            candidate_email="candidate@example.com",
+            hod_email="hod@example.com",
+            reporting_manager_email="rm@example.com",
+            job=SimpleNamespace(
+                is_private=False,
+                assigned_to_internal_hr=hr_user,
+                assigned_internal_hrs=SimpleNamespace(all=lambda: []),
+                department=SimpleNamespace(name="Valuation"),
+                designation=SimpleNamespace(name="Analyst"),
+                mrf=SimpleNamespace(requested_by=SimpleNamespace(email="requester@example.com")),
+            ),
+        )
+
+        for stage in ("schedule_checkin_call_reminder", "schedule_final_review_reminder"):
+            with self.subTest(stage=stage):
+                self.assertEqual(NOTIFY_INTERNAL_MAP[stage]["receivers"], ["hr"])
+                self.assertEqual(NOTIFY_INTERNAL_MAP[stage]["cc_roles"], ["department_head"])
+                with patch("onboarding.utils.notifications.resolve_internal_phones", return_value=[]), \
+                     patch("onboarding.utils.notifications.send_email") as mock_send_email:
+                    sent = notify_internal(candidate, stage)
+                    self.assertTrue(sent)
+                    mock_send_email.assert_called_once()
+                    kwargs = mock_send_email.call_args
+                    to_addr = kwargs.args[0] if kwargs.args else kwargs.kwargs["to"]
+                    cc_list = kwargs.kwargs["cc"]
+                    self.assertEqual(to_addr, "assigned_hr@example.com")
+                    self.assertEqual(cc_list, ["hod@example.com"])
+                    self.assertNotIn("hod@example.com", [to_addr])
+
+        # Missing explicit hod_email must not fall back to mrf.requested_by in CC
+        candidate.hod_email = None
+        with patch("onboarding.utils.notifications.resolve_internal_phones", return_value=[]), \
+             patch("onboarding.utils.notifications.send_email") as mock_send_email:
+            sent = notify_internal(candidate, "schedule_checkin_call_reminder")
+            self.assertTrue(sent)
+            self.assertEqual(mock_send_email.call_args.kwargs["cc"], [])
+
+    def test_hr_can_view_and_update_all_non_private_approval_notes_and_onboarding_apps(self):
+        from unittest.mock import MagicMock
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from onboarding.views import SendApprovalNoteAPIView
+        from jobs.permissions import CanViewApplications
+        from jobs.views import JobApplicationViewSet
+
+        factory = APIRequestFactory()
+        hr_user = SimpleNamespace(id="hr-2", role="hr", is_authenticated=True)
+
+        # GET /api/onboarding/send-approval-note/ must start from ApprovalNote.objects.all() for role=='hr'
+        req = factory.get("/api/onboarding/send-approval-note/")
+        force_authenticate(req, user=hr_user)
+        mock_qs = MagicMock()
+        mock_qs.filter.return_value = mock_qs
+        mock_qs.select_related.return_value = mock_qs
+        mock_qs.annotate.return_value = mock_qs
+        mock_qs.distinct.return_value = []
+        with patch("onboarding.views.ApprovalNote.objects.all", return_value=mock_qs) as mock_all, \
+             patch("onboarding.views.ApprovalNote.objects.filter") as mock_filter, \
+             patch("onboarding.views.JobApplicationDocument.objects.filter"):
+            resp = SendApprovalNoteAPIView.as_view()(req)
+            self.assertEqual(resp.status_code, 200)
+            mock_all.assert_called_once()
+            mock_filter.assert_not_called()
+
+        # PATCH /api/onboarding/send-approval-note/ by another HR must succeed on non-private note
+        patch_req = factory.patch(
+            "/api/onboarding/send-approval-note/",
+            {"approval_note_id": "note-1", "remarks": "Updated by colleague HR"},
+            format="json",
+        )
+        force_authenticate(patch_req, user=hr_user)
+        note_obj = MagicMock()
+        note_obj.created_by_id = "hr-1"
+        note_obj.payload = {}
+        note_obj.candidate.job.is_private = False
+        with patch("onboarding.views.ApprovalNote.objects.get", return_value=note_obj):
+            patch_resp = SendApprovalNoteAPIView.as_view()(patch_req)
+            self.assertEqual(patch_resp.status_code, 200)
+
+        # CanViewApplications grants non-creator HR object access for onboarding candidates with approval notes
+        perm = CanViewApplications()
+        other_job = SimpleNamespace(
+            is_private=False,
+            posted_by=SimpleNamespace(id="admin-1"),
+            assigned_to_internal_hr=SimpleNamespace(id="hr-1"),
+            assigned_internal_hrs=MagicMock(filter=lambda **kw: MagicMock(exists=lambda: False)),
+            selected_viewers=MagicMock(filter=lambda **kw: MagicMock(exists=lambda: False)),
+        )
+        app_with_note = SimpleNamespace(
+            job=other_job,
+            approval_notes=MagicMock(exists=lambda: True),
+        )
+        self.assertTrue(perm.has_object_permission(req, None, app_with_note))
+
+        # JobApplicationViewSet.get_queryset includes approval_notes__isnull=False for HR
+        app_view = JobApplicationViewSet()
+        app_view.request = SimpleNamespace(user=hr_user, query_params={})
+        mock_app_qs = MagicMock()
+        mock_app_qs.select_related.return_value = mock_app_qs
+        mock_app_qs.prefetch_related.return_value = mock_app_qs
+        mock_app_qs.filter.return_value = mock_app_qs
+        mock_app_qs.order_by.return_value = mock_app_qs
+        mock_app_qs.distinct.return_value = mock_app_qs
+        with patch("jobs.views.JobApplication.objects", mock_app_qs):
+            app_view.get_queryset()
+        filter_strs = [str(call_args) for call_args in mock_app_qs.filter.call_args_list]
+        self.assertTrue(any("approval_notes__isnull" in s for s in filter_strs))

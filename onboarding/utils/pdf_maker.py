@@ -69,9 +69,9 @@ def _get_letterhead_data_uri():
     return f"data:image/jpeg;base64,{b64}"
 
 
-def _overlay_letterhead_pdf(content_pdf_bytes, letterhead_path, for_esign=False):
+def _overlay_letterhead_pdf(content_pdf_bytes, letterhead_path, for_esign=False, pagesize=None):
     """
-    Place the Knowcraft A4 letterhead image underneath every page of `content_pdf_bytes`
+    Place the Knowcraft letterhead image underneath every page of `content_pdf_bytes`
     using ReportLab + pypdf (used when WeasyPrint is unavailable and xhtml2pdf renders content).
     """
     if not letterhead_path:
@@ -81,11 +81,12 @@ def _overlay_letterhead_pdf(content_pdf_bytes, letterhead_path, for_esign=False)
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
 
-    page_w, page_h = A4
-    bg_h = (292.5 * mm) if for_esign else page_h
+    target_size = pagesize or A4
+    page_w, page_h = target_size
+    bg_h = (page_h - 4.5 * mm) if (for_esign and target_size == A4) else page_h
 
     bg_buffer = BytesIO()
-    c = canvas.Canvas(bg_buffer, pagesize=A4)
+    c = canvas.Canvas(bg_buffer, pagesize=target_size)
     c.drawImage(letterhead_path, 0, 0, width=page_w, height=bg_h)
     c.save()
     bg_bytes = bg_buffer.getvalue()
@@ -1620,8 +1621,14 @@ def generate_offer_letter_pdf(
     except Exception:
         pass
     department = html_lib.escape(str(department_raw))
+    if department_raw:
+        dept_suffix = f" ({department})" if "team" in department_raw.lower() else f" ({department} team)"
+        position_with_dept = f"{designation}{dept_suffix}"
+    else:
+        position_with_dept = designation
 
-    location, resolved_branch_address_raw = resolve_branch_location(candidate, branch_address)
+    location_raw, resolved_branch_address_raw = resolve_branch_location(candidate, branch_address)
+    location = html_lib.escape(str(location_raw))
     resolved_branch_address = html_lib.escape(str(resolved_branch_address_raw))
 
     # Address
@@ -1702,12 +1709,7 @@ def generate_offer_letter_pdf(
         else ""
     )
 
-    # Pre-compute values that can't be nested in f-string on Python < 3.12
     date_line = "Date:" if for_esign else f"Date: {today_formatted}"
-    # Reserve ~4.5mm top white strip when uploading to Zoho Sign so its top Document ID stamp never overlaps the letterhead logo.
-    page_top_mm = 31 if for_esign else 28
-    bg_top_mm = -26.5 if for_esign else -28
-    bg_height_mm = 292.5 if for_esign else 297
 
     def _build_html(bg_img_html):
         return f"""<!DOCTYPE html>
@@ -1716,81 +1718,94 @@ def generate_offer_letter_pdf(
 <meta charset="utf-8">
 <style>
     @page {{
-        size: A4;
-        margin: {page_top_mm}mm 22mm 34mm 22mm;
+        size: letter;
+        margin: 0.90in 0.98in 1.22in 0.98in;
     }}
     body {{
-        font-family: Calibri, Arial, Helvetica, sans-serif;
-        font-size: 9.8pt;
-        color: #111111;
-        line-height: 1.38;
+        font-family: "Century Gothic", "CenturyGothic", "TeX Gyre Adventor", "URW Gothic", Arial, sans-serif;
+        font-size: 11pt;
+        color: #000000;
+        line-height: 1.24;
         margin: 0;
         padding: 0;
         background-color: transparent;
     }}
     .letterhead-bg {{
         position: fixed;
-        top: {bg_top_mm}mm;
-        left: -22mm;
-        width: 210mm;
-        height: {bg_height_mm}mm;
+        top: -0.90in;
+        left: -0.98in;
+        width: 8.5in;
+        height: 11in;
         z-index: -1;
     }}
     p {{
-        margin: 0 0 9px 0;
+        margin: 0 0 9.5pt 0;
         text-align: justify;
     }}
     .page-break {{
         page-break-after: always;
     }}
     .section-heading {{
-        font-size: 11pt;
+        font-size: 12pt;
         font-weight: bold;
         text-decoration: underline;
         text-align: center;
-        margin-top: 4px;
-        margin-bottom: 12px;
+        margin-top: 28pt;
+        margin-bottom: 12pt;
     }}
     table.offer-table {{
-        width: 94%;
-        margin-left: 3%;
+        width: 100%;
         border-collapse: collapse;
-        font-size: 9.6pt;
-        margin-top: 6px;
-        margin-bottom: 10px;
+        font-size: 11.5pt;
+        margin-top: 0;
+        margin-bottom: 10pt;
         table-layout: fixed;
+        background-color: transparent;
     }}
     table.offer-table th, table.offer-table td {{
-        border: 0.75px solid #000000;
-        padding: 5px 8px;
+        border: 0.75pt solid #000000;
+        padding: 5pt 8pt;
         vertical-align: middle;
+        background-color: transparent;
+        word-wrap: break-word;
+    }}
+    table.annex-a-table {{
+        margin-top: 42pt;
+        font-size: 12pt;
+    }}
+    table.annex-a-table td {{
+        padding: 6.5pt 8pt;
     }}
     .navy-hdr {{
-        background-color: #164A84;
+        background-color: #134F9D !important;
         color: #FFFFFF;
         font-weight: bold;
     }}
     .navy-sub {{
-        background-color: #163B63;
+        background-color: #134F9D !important;
         color: #FFFFFF;
         font-weight: bold;
     }}
     .grey-side {{
-        background-color: #C0C0C0;
+        background-color: #C4C6C6 !important;
         color: #000000;
         font-weight: bold;
         text-align: center;
         vertical-align: middle;
-        padding: 3px 2px !important;
-        font-size: 6pt;
-        line-height: 1.2;
+        padding: 2pt 3pt !important;
+        font-size: 8pt;
+        line-height: 1.15;
     }}
     .vertical-label {{
-        font-size: 6pt;
+        font-size: 8pt;
         font-weight: bold;
         display: block;
-        line-height: 1.2;
+        line-height: 1.15;
         text-align: center;
+    }}
+    .total-row {{
+        background-color: #ECECEC !important;
+        font-weight: bold;
     }}
     .text-right {{
         text-align: right;
@@ -1801,32 +1816,50 @@ def generate_offer_letter_pdf(
     .bold {{
         font-weight: bold;
     }}
-    table.remun-table {{
-        width: 94%;
-        margin-left: 3%;
+    table.remun-hdr {{
+        width: 100%;
         border-collapse: collapse;
-        font-size: 8.2pt;
+        font-size: 10.5pt;
         margin-top: 0;
-        margin-bottom: 5px;
+        margin-bottom: 0;
         table-layout: fixed;
+        background-color: transparent;
+    }}
+    table.remun-hdr td {{
+        border: 0.75pt solid #000000;
+        padding: 2pt 6pt;
+        vertical-align: middle;
+        background-color: transparent;
+        line-height: 1.12;
+    }}
+    table.remun-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 9pt;
+        margin-top: 0;
+        margin-bottom: 3pt;
+        table-layout: fixed;
+        background-color: transparent;
     }}
     table.remun-table td, table.remun-table th {{
-        border: 0.75px solid #000000;
-        padding: 2px 5px;
+        border: 0.75pt solid #000000;
+        border-top: none;
+        padding: 1.3pt 5pt;
         vertical-align: middle;
-        line-height: 1.15;
+        line-height: 1.1;
+        background-color: transparent;
     }}
     .notes-b {{
-        font-size: 8pt;
-        line-height: 1.25;
-        margin-top: 4px;
+        font-size: 8.5pt;
+        line-height: 1.18;
+        margin-top: 2pt;
     }}
     .notes-b ul {{
-        margin: 2px 0 0 0;
-        padding-left: 16px;
+        margin: 1.5pt 0 0 0;
+        padding-left: 16pt;
     }}
     .notes-b li {{
-        margin-bottom: 1.5px;
+        margin-bottom: 0.5pt;
     }}
 </style>
 </head>
@@ -1834,25 +1867,21 @@ def generate_offer_letter_pdf(
 {bg_img_html}
 
 <!-- ════════════════════════ PAGE 1 ════════════════════════ -->
-<div style="margin-bottom: 14px; font-size: 10.2pt;">
+<div style="margin-bottom: 10pt; font-size: 11pt;">
     {today_formatted}
 </div>
 
-<div style="margin-bottom: 16px; line-height: 1.35; font-weight: bold; font-size: 10.2pt;">
-    Mr./Ms. {candidate_name}<br>
+<div style="margin-bottom: 16pt; line-height: 1.3; font-size: 11pt;">
+    <strong>Mr./Ms. {candidate_name}</strong><br>
     {address_html}
 </div>
 
 <p>
-    Knowcraft Analytics Private Limited (&ldquo;Company&rdquo;) is pleased to offer you the position of <strong>{designation}{f" ({department} team)" if department else ""}</strong>, with your joining date set as <strong>{joining_date_str}</strong>. The detailed specification of your full-time employment is mentioned below and in Annexure A.
+    Knowcraft Analytics Private Limited (&ldquo;Company&rdquo;) is pleased to offer you the position of a <strong>{position_with_dept}</strong> based in <strong>{location}</strong>. We believe your skills and experience are an excellent match for our company and we are excited about the prospect of you joining our organization on <strong>{joining_date_str}</strong>. The detailed specification of your full-time employment is mentioned in Annexure A.
 </p>
 
 <p>
-    <strong>Work / Branch Address:</strong> {resolved_branch_address}
-</p>
-
-<p>
-    A detailed role and responsibility for the position will be explained to you when you join us, and you will be required to enter into a detailed service agreement. Upon successful completion of your probationary period, you will be appointed as a permanent employee of the Company. Your probation period will be of {probation_words}, and you will be deemed to be on probation till you receive the letter of confirmation in writing from the management.
+    A detailed role and responsibility for the position will be explained to you when you join us, and you will be required to enter into a detailed service agreement. Upon successful completion of your probationary period, you will be appointed as a permanent employee of the Company. Your probation period will be of <strong>{probation_words}</strong>, and you will be deemed to be on probation till you receive the letter of confirmation in writing from the management.
 </p>
 
 <p>
@@ -1894,64 +1923,64 @@ def generate_offer_letter_pdf(
     We are pleased that you will be joining our team. Congratulations and welcome to Knowcraft.
 </p>
 
-<div style="margin-top: 26px; font-size: 10.2pt; line-height: 1.4;">
+<div style="margin-top: 22pt; font-size: 11pt; line-height: 1.35;">
     For <strong>Knowcraft Analytics Private Limited</strong>
-    <div style="height: 44px;"></div>
+    <div style="height: 46pt;"></div>
     ______________________<br>
     Authorized Signatory<br>
     Knowcraft Analytics Private Limited
 </div>
 
-<div style="margin-top: 34px; font-size: 10.2pt; line-height: 1.4;">
+<div style="margin-top: 32pt; font-size: 11pt; line-height: 1.35;">
     Accepted and agreed to by:
-    <div style="height: 44px;"></div>
+    <div style="height: 46pt;"></div>
     _______________________<br>
     {candidate_name}<br>
-    <div style="margin-top: 8px;">{date_line}</div>
+    <div style="margin-top: 8pt;">{date_line}</div>
 </div>
 
 <div class="page-break"></div>
 
 <!-- ════════════════════════ PAGE 3 ════════════════════════ -->
-<table class="offer-table" width="94%" cellpadding="0" cellspacing="0" style="margin-top: 14px;">
+<table class="offer-table annex-a-table" width="100%" cellpadding="0" cellspacing="0">
     <colgroup>
-        <col style="width: 40%;">
-        <col style="width: 60%;">
+        <col style="width: 45%;">
+        <col style="width: 55%;">
     </colgroup>
     <tr>
-        <td colspan="2" class="navy-hdr text-center" style="font-size: 10.5pt;">Annexure A</td>
+        <td colspan="2" class="navy-hdr text-center">Annexure A</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Name:</td>
-        <td width="60%" style="width: 60%;">{candidate_name}</td>
+        <td width="45%" class="bold" style="width: 45%;">Name:</td>
+        <td width="55%" style="width: 55%;">{candidate_name}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Designation:</td>
-        <td width="60%" style="width: 60%;">{designation}</td>
+        <td width="45%" class="bold" style="width: 45%;">Designation:</td>
+        <td width="55%" style="width: 55%;">{designation}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Department:</td>
-        <td width="60%" style="width: 60%;">{department}</td>
+        <td width="45%" class="bold" style="width: 45%;">Department:</td>
+        <td width="55%" style="width: 55%;">{department}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Date of Joining:</td>
-        <td width="60%" style="width: 60%;">{joining_date_str}</td>
+        <td width="45%" class="bold" style="width: 45%;">Date of Joining:</td>
+        <td width="55%" style="width: 55%;">{joining_date_str}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Office / Branch Address:</td>
-        <td width="60%" style="width: 60%;">{resolved_branch_address}</td>
+        <td width="45%" class="bold" style="width: 45%;">Office / Branch Address:</td>
+        <td width="55%" style="width: 55%;">{resolved_branch_address}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Probation Period:</td>
-        <td width="60%" style="width: 60%;">{probation_period}</td>
+        <td width="45%" class="bold" style="width: 45%;">Probation Period:</td>
+        <td width="55%" style="width: 55%;">{probation_period}</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Notice Period (On Probation):</td>
-        <td width="60%" style="width: 60%;">1 Month</td>
+        <td width="45%" class="bold" style="width: 45%;">Notice Period (On Probation):</td>
+        <td width="55%" style="width: 55%;">1 Month</td>
     </tr>
     <tr>
-        <td width="40%" class="bold" style="width: 40%;">Notice Period (After Confirmation):</td>
-        <td width="60%" style="width: 60%;">2 Months</td>
+        <td width="45%" class="bold" style="width: 45%;">Notice Period (After Confirmation):</td>
+        <td width="55%" style="width: 55%;">2 Months</td>
     </tr>
 </table>
 
@@ -1959,145 +1988,152 @@ def generate_offer_letter_pdf(
 
 <!-- ════════════════════════ PAGE 4 ════════════════════════ -->
 <div class="section-heading">JOINING FORMALITIES</div>
-<p style="text-align: left; margin-bottom: 10px;">
+<p style="text-align: left; font-size: 12pt; margin-bottom: 10pt;">
     As a part of joining formality, you are required to submit the list of documents given below:
 </p>
 
-<table class="offer-table" width="94%" cellpadding="0" cellspacing="0" style="margin-bottom: 16px;">
+<table class="offer-table" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom: 16pt; font-size: 11.5pt;">
     <colgroup>
-        <col style="width: 64%;">
-        <col style="width: 19%;">
-        <col style="width: 17%;">
+        <col style="width: 72%;">
+        <col style="width: 15.5%;">
+        <col style="width: 12.5%;">
     </colgroup>
     <tr>
-        <td colspan="3" class="navy-sub">Joining Checklist</td>
+        <td colspan="3" class="navy-sub" style="font-size: 11pt;">Joining Checklist</td>
     </tr>
-    <tr>
-        <td width="64%" style="width: 64%;">Documents Required</td>
-        <td width="19%" class="text-center" style="width: 19%;">No. of Copies</td>
-        <td width="17%" class="text-center" style="width: 17%;">Status</td>
+    <tr style="font-size: 11pt;">
+        <td width="72%" style="width: 72%;">Documents Required</td>
+        <td width="15.5%" class="text-center" style="width: 15.5%;">No. of Copies</td>
+        <td width="12.5%" class="text-center" style="width: 12.5%;">Status</td>
     </tr>
-    <tr><td width="64%" style="width: 64%;">Passport size color photo</td><td width="19%" class="text-center" style="width: 19%;">4</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of passport</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of PAN card</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of Election card OR Driving License</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of Aadhar Card</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of all degree certificates</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of all final year mark sheets</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Last 3 months payslip (If applicable)</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of resignation letter (If applicable)</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
-    <tr><td width="64%" style="width: 64%;">Copy of relieving letter/service certificate (If applicable)</td><td width="19%" class="text-center" style="width: 19%;">2</td><td width="17%" style="width: 17%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Passport size color photo</td><td width="15.5%" class="text-center" style="width: 15.5%;">4</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of passport</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of PAN card</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of Election card OR Driving License</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of Aadhar Card</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of all degree certificates</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of all final year mark sheets</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Last 3 months payslip (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of resignation letter (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of relieving letter/service certificate (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
 </table>
 
-<p style="font-weight: bold; text-align: left; margin-bottom: 12px;">
+<p style="font-weight: bold; text-align: left; font-size: 11pt; margin-bottom: 12pt;">
     You are requested to report to the office on the first day ({joining_date_str}) at 10:30 AM.
 </p>
-<p style="text-align: left;">
+<p style="text-align: left; font-size: 11pt;">
     If you wish to discuss any details of this offer, please feel free to contact us.
 </p>
 
 <div class="page-break"></div>
 
 <!-- ════════════════════════ PAGE 5 ════════════════════════ -->
-<table class="remun-table" width="94%" cellpadding="0" cellspacing="0">
+<table class="remun-hdr" width="100%" cellpadding="0" cellspacing="0">
     <colgroup>
-        <col style="width: 17%;">
-        <col style="width: 47%;">
-        <col style="width: 18%;">
-        <col style="width: 18%;">
+        <col style="width: 13%;">
+        <col style="width: 39%;">
+        <col style="width: 48%;">
     </colgroup>
     <tr>
-        <td colspan="4" class="text-center bold" style="font-size: 9.8pt; padding: 3px;">ANNEXURE &ndash; B</td>
+        <td colspan="3" class="text-center bold">ANNEXURE &ndash; B</td>
     </tr>
     <tr>
-        <td colspan="4" class="text-center bold" style="font-size: 9.2pt; text-decoration: underline; padding: 3px;">Statement of Remuneration and Benefits</td>
+        <td colspan="3" class="text-center bold" style="text-decoration: underline;">Statement of Remuneration and Benefits</td>
     </tr>
     <tr>
-        <td width="17%" style="width: 17%;">&nbsp;</td>
-        <td width="47%" style="width: 47%;">Name:</td>
-        <td colspan="2" width="36%" class="text-center bold" style="width: 36%;">{candidate_name}</td>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Name:</td>
+        <td width="48%" class="text-center bold" style="width: 48%; font-size: 10pt;">{candidate_name}</td>
     </tr>
     <tr>
-        <td width="17%" style="width: 17%;">&nbsp;</td>
-        <td width="47%" style="width: 47%;">Designation:</td>
-        <td colspan="2" width="36%" class="text-center bold" style="width: 36%;">{designation}</td>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Designation:</td>
+        <td width="48%" class="text-center bold" style="width: 48%; font-size: 10pt;">{designation}</td>
+    </tr>
+</table>
+<table class="remun-table" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 13%;">
+        <col style="width: 39%;">
+        <col style="width: 24%;">
+        <col style="width: 24%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" width="52%" class="navy-sub" style="width: 52%; font-size: 10.5pt;">Details</td>
+        <td width="24%" class="navy-sub" style="width: 24%; font-size: 10.5pt;">Monthly Amount</td>
+        <td width="24%" class="navy-sub" style="width: 24%; font-size: 10.5pt;">Annual Amount</td>
     </tr>
     <tr>
-        <td colspan="2" width="64%" class="navy-sub" style="width: 64%;">Details</td>
-        <td width="18%" class="navy-sub" style="width: 18%;">Monthly Amount</td>
-        <td width="18%" class="navy-sub" style="width: 18%;">Annual Amount</td>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Basic +DA</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(basic_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(basic_a)}</td>
     </tr>
     <tr>
-        <td width="17%" style="width: 17%;">&nbsp;</td>
-        <td width="47%" style="width: 47%;">Basic +DA</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(basic_m)}</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(basic_a)}</td>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" class="bold" style="width: 39%;">BASKET OF ALLOWANCES</td>
+        <td width="24%" class="text-right bold" style="width: 24%;">{_fmt_amt(basket_m)}</td>
+        <td width="24%" class="text-right bold" style="width: 24%;">{_fmt_amt(basket_a)}</td>
     </tr>
     <tr>
-        <td width="17%" style="width: 17%;">&nbsp;</td>
-        <td width="47%" class="bold" style="width: 47%;">BASKET OF ALLOWANCES</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(basket_m)}</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(basket_a)}</td>
+        <td rowspan="12" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Basket of<br>Allowances</span></td>
+        <td width="39%" style="width: 39%;">HRA</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_a)}</td>
+    </tr>
+    <tr><td width="39%" style="width: 39%;">Medical Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(med_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(med_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Leave Travel Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(lta_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(lta_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Telephone / Internet Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(tel_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(tel_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Books and Periodicals</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(books_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(books_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Uniform Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(uniform_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(uniform_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Driver&rsquo;s Salary</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(driver_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(driver_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Car Maintenance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(car_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(car_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Meals Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(meal_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(meal_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Special Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(special_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(special_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Children Education Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Conveyance Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_a)}</td></tr>
+    <tr>
+        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">Gross</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(gross_m)}</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(gross_a)}</td>
     </tr>
     <tr>
-        <td rowspan="12" width="17%" class="grey-side" style="width: 17%;"><span class="vertical-label">Basket of<br>Allowances</span></td>
-        <td width="47%" style="width: 47%;">HRA</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(hra_m)}</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(hra_a)}</td>
+        <td rowspan="6" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Employer<br>Contribution</span></td>
+        <td width="39%" style="width: 39%;">PF</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_a)}</td>
     </tr>
-    <tr><td width="47%" style="width: 47%;">Medical Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(med_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(med_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Leave Travel Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(lta_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(lta_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Telephone / Internet Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(tel_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(tel_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Books and Periodicals</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(books_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(books_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Uniform Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(uniform_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(uniform_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Driver&rsquo;s Salary</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(driver_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(driver_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Car Maintenance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(car_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(car_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Meals Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(meal_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(meal_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Special Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(special_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(special_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Children Education Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(child_edu_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(child_edu_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Conveyance Allowance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(conveyance_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(conveyance_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Insurance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_ins_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_ins_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Variable Component</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_var_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_var_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Gratuity</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">ESIC (Gross*3.25%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_a)}</td></tr>
     <tr>
-        <td colspan="2" width="64%" class="navy-sub" style="width: 64%;">Gross</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(gross_m)}</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(gross_a)}</td>
+        <td width="39%" class="total-row" style="width: 39%;">TOTAL</td>
+        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(emp_total_m)}</td>
+        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(emp_total_a)}</td>
     </tr>
     <tr>
-        <td rowspan="6" width="17%" class="grey-side" style="width: 17%;"><span class="vertical-label">Employer<br>Contribution</span></td>
-        <td width="47%" style="width: 47%;">PF</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_pf_m)}</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_pf_a)}</td>
-    </tr>
-    <tr><td width="47%" style="width: 47%;">Insurance</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_ins_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_ins_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Variable Component</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_var_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_var_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">Gratuity</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_grat_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_grat_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">ESIC (Gross*3.25%)</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_esic_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(emp_esic_a)}</td></tr>
-    <tr>
-        <td width="47%" class="bold" style="width: 47%;">TOTAL</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(emp_total_m)}</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(emp_total_a)}</td>
+        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">CTC</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(ctc_m)}</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(ctc_a)}</td>
     </tr>
     <tr>
-        <td colspan="2" width="64%" class="navy-sub" style="width: 64%;">CTC</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(ctc_m)}</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(ctc_a)}</td>
+        <td rowspan="4" width="13%" class="grey-side" style="width: 13%;"><span class="vertical-label">Employee<br>Contribution</span></td>
+        <td width="39%" style="width: 39%;">PT</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_a)}</td>
+    </tr>
+    <tr><td width="39%" style="width: 39%;">PF</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">ESIC (Gross*0.75%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_a)}</td></tr>
+    <tr>
+        <td width="39%" class="total-row" style="width: 39%;">TOTAL</td>
+        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(ee_total_m)}</td>
+        <td width="24%" class="text-right total-row" style="width: 24%;">{_fmt_amt(ee_total_a)}</td>
     </tr>
     <tr>
-        <td rowspan="4" width="17%" class="grey-side" style="width: 17%;"><span class="vertical-label">Employee<br>Contribution</span></td>
-        <td width="47%" style="width: 47%;">PT</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_pt_m)}</td>
-        <td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_pt_a)}</td>
-    </tr>
-    <tr><td width="47%" style="width: 47%;">PF</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_pf_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_pf_a)}</td></tr>
-    <tr><td width="47%" style="width: 47%;">ESIC (Gross*0.75%)</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_esic_m)}</td><td width="18%" class="text-right" style="width: 18%;">{_fmt_amt(ee_esic_a)}</td></tr>
-    <tr>
-        <td width="47%" class="bold" style="width: 47%;">TOTAL</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(ee_total_m)}</td>
-        <td width="18%" class="text-right bold" style="width: 18%;">{_fmt_amt(ee_total_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="64%" class="navy-sub" style="width: 64%;">Net Salary</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(net_m)}</td>
-        <td width="18%" class="navy-sub text-right" style="width: 18%;">{_fmt_amt(net_a)}</td>
+        <td colspan="2" width="52%" class="navy-sub" style="width: 52%;">Net Salary</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(net_m)}</td>
+        <td width="24%" class="navy-sub text-right" style="width: 24%;">{_fmt_amt(net_a)}</td>
     </tr>
 </table>
 
@@ -2120,16 +2156,18 @@ def generate_offer_letter_pdf(
         if html_to_pdf_modern.__name__ != "html_to_pdf_modern":
             # Monkeypatched in tests (e.g. forced fallback to html_to_pdf)
             if html_to_pdf_modern is html_to_pdf:
+                from reportlab.lib.pagesizes import letter
                 raw_pdf = html_to_pdf(_build_html(""))
-                pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign)
+                pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign, pagesize=letter)
             else:
                 pdf_bytes = html_to_pdf_modern(_build_html(letterhead_img_html))
         else:
             import weasyprint
             pdf_bytes = weasyprint.HTML(string=_build_html(letterhead_img_html)).write_pdf()
     except Exception:
+        from reportlab.lib.pagesizes import letter
         raw_pdf = html_to_pdf(_build_html(""))
-        pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign)
+        pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign, pagesize=letter)
 
     safe = candidate_name_raw.replace(" ", "_").replace("/", "_")
     filename = f"Offer_Letter_{safe}.pdf"

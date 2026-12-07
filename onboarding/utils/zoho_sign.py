@@ -1084,6 +1084,339 @@ def send_salary_annexure_v2_zoho(candidate, annexure=None):
 send_salary_annexure_zoho = send_salary_annexure_v2_zoho
 
 
+_ZOHO_SIGNATURE_FIELD_TYPE_ID = "1890000000000177"
+_ZOHO_DATE_FIELD_TYPE_ID = "1890000000000187"
+_DEFAULT_HR_SIGNATORY_NAME = "Nikita Kulabker"
+_DEFAULT_HR_SIGNATORY_EMAIL = "nkulabker@knowcraft.in"
+
+
+def _has_zoho_oauth_config():
+    """Return True when Zoho Sign OAuth settings are present for direct API dispatch."""
+    return bool(
+        (getattr(settings, "ZOHO_REFRESH_TOKEN", None) or "").strip()
+        and (getattr(settings, "ZOHO_CLIENT_ID", None) or "").strip()
+        and (getattr(settings, "ZOHO_CLIENT_SECRET", None) or "").strip()
+    )
+
+
+def _extract_offer_signature_field_rects(pdf_bytes):
+    """
+    Locate HR Signature, Candidate Signature, and Sign Date coordinates on the
+    generated Offer Letter PDF (Page 2 by default), falling back to Letter defaults.
+    """
+    rects = {
+        "page_no": 1,
+        "hr_sig": {"x_coord": 71, "y_coord": 298, "abs_width": 120, "abs_height": 38},
+        "cand_sig": {"x_coord": 71, "y_coord": 436, "abs_width": 120, "abs_height": 38},
+        "sign_date": {"x_coord": 105, "y_coord": 516, "abs_width": 95, "abs_height": 15},
+    }
+    try:
+        import io
+        import pdfplumber
+
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            for page_idx, page in enumerate(pdf.pages):
+                page_text = page.extract_text() or ""
+                if "Accepted and agreed to by" not in page_text and "Authorized Signatory" not in page_text:
+                    continue
+
+                rects["page_no"] = page_idx
+                words = page.extract_words() or []
+                underlines = sorted(
+                    [
+                        w for w in words
+                        if len(w.get("text", "")) >= 8 and set(w.get("text", "")) == {"_"}
+                    ],
+                    key=lambda w: w["top"],
+                )
+                if len(underlines) >= 2:
+                    hr_line, cand_line = underlines[0], underlines[1]
+                    rects["hr_sig"] = {
+                        "x_coord": max(40, int(round(hr_line["x0"]))),
+                        "y_coord": max(40, int(round(hr_line["top"] - 45))),
+                        "abs_width": 120,
+                        "abs_height": 38,
+                    }
+                    rects["cand_sig"] = {
+                        "x_coord": max(40, int(round(cand_line["x0"]))),
+                        "y_coord": max(40, int(round(cand_line["top"] - 44))),
+                        "abs_width": 120,
+                        "abs_height": 38,
+                    }
+                cand_top_bound = underlines[1]["top"] if len(underlines) >= 2 else 0
+                date_words = [
+                    w for w in words
+                    if w.get("text") == "Date:" and w["top"] >= cand_top_bound
+                ]
+                if date_words:
+                    date_w = date_words[0]
+                    rects["sign_date"] = {
+                        "x_coord": int(round(date_w["x1"] + 5)),
+                        "y_coord": max(40, int(round(date_w["top"] - 2))),
+                        "abs_width": 95,
+                        "abs_height": 15,
+                    }
+                break
+    except Exception:
+        pass
+    return rects
+
+
+def _resolve_offer_signatory_and_settings(
+    headers, candidate, recipient_email, template_id=None, role_overrides=None
+):
+    """
+    Resolve sequential signing actions (HR Signatory -> Candidate) plus expiration
+    and reminder settings, reading signatory defaults from template_id if available.
+    """
+    default_actions = [
+        {
+            "role": "HR",
+            "recipient_name": _DEFAULT_HR_SIGNATORY_NAME,
+            "recipient_email": _DEFAULT_HR_SIGNATORY_EMAIL,
+            "action_type": "SIGN",
+            "signing_order": 1,
+            "verify_recipient": False,
+        },
+        {
+            "role": "Candidate",
+            "recipient_name": (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate",
+            "recipient_email": recipient_email,
+            "action_type": "SIGN",
+            "signing_order": 2,
+            "verify_recipient": False,
+        },
+    ]
+    expiration_days = 7
+    reminder_period = 1
+    tpl_actions = default_actions
+
+    if template_id:
+        try:
+            tpl_resp = requests.get(f"{ZOHO_SIGN_URL}/templates/{template_id}", headers=headers, timeout=15)
+            if tpl_resp.status_code == 200:
+                tpl_data = tpl_resp.json().get("templates", {})
+                if tpl_data.get("actions"):
+                    tpl_actions = tpl_data["actions"]
+                expiration_days = tpl_data.get("expiration_days") or expiration_days
+                reminder_period = tpl_data.get("reminder_period") or reminder_period
+        except Exception:
+            pass
+
+    built_actions = _build_template_actions(
+        {"actions": tpl_actions},
+        candidate,
+        recipient_email,
+        role_overrides=role_overrides,
+    )
+    cleaned_actions = []
+    hr_orders = set()
+    for act in built_actions:
+        role_lower = (act.get("role") or "").lower()
+        is_candidate_role = (
+            "candidate" in role_lower
+            or role_lower == "r2"
+            or "employee" in role_lower
+            or (act.get("recipient_email") or "").strip().lower() == (recipient_email or "").strip().lower()
+        )
+        if not is_candidate_role and (act.get("action_type") or "SIGN").upper() == "SIGN":
+            hr_orders.add(act.get("signing_order"))
+        cleaned_actions.append({k: v for k, v in act.items() if k not in ("action_id", "role")})
+
+    return cleaned_actions, hr_orders, expiration_days, reminder_period
+
+
+def _build_offer_zoho_action_fields(action_id, doc_id, rects, is_hr):
+    """Build Zoho Sign signature/date widgets for an HR or Candidate signing action."""
+    page_no = rects["page_no"]
+    if is_hr:
+        return [
+            {
+                "field_type_id": _ZOHO_SIGNATURE_FIELD_TYPE_ID,
+                "field_category": "image",
+                "field_type_name": "Signature",
+                "field_label": "HR Signature",
+                "field_name": "HR Signature",
+                "is_mandatory": True,
+                "is_draggable": True,
+                "is_resizable": True,
+                "page_no": page_no,
+                "document_id": doc_id,
+                "action_id": action_id,
+                **rects["hr_sig"],
+            }
+        ]
+    return [
+        {
+            "field_type_id": _ZOHO_SIGNATURE_FIELD_TYPE_ID,
+            "field_category": "image",
+            "field_type_name": "Signature",
+            "field_label": "Candidate Signature",
+            "field_name": "Candidate Signature",
+            "is_mandatory": True,
+            "is_draggable": True,
+            "is_resizable": True,
+            "page_no": page_no,
+            "document_id": doc_id,
+            "action_id": action_id,
+            **rects["cand_sig"],
+        },
+        {
+            "field_type_id": _ZOHO_DATE_FIELD_TYPE_ID,
+            "field_category": "datefield",
+            "field_type_name": "Date",
+            "field_label": "Sign Date",
+            "field_name": "Sign Date",
+            "is_mandatory": True,
+            "date_format": "dd MMM yyyy",
+            "time_zone": "Asia/Kolkata",
+            "page_no": page_no,
+            "document_id": doc_id,
+            "action_id": action_id,
+            **rects["sign_date"],
+            "text_property": {
+                "font_size": 11,
+                "font_color": "000000",
+                "font": "Arial",
+                "alignment": "LEFT",
+                "is_bold": False,
+                "is_italic": False,
+                "is_underline": False,
+            },
+        },
+    ]
+
+
+def _create_zoho_offer_pdf_request(
+    candidate,
+    annexure=None,
+    reconfirmed_joining_date=None,
+    branch_address=None,
+    recipient_email="",
+    request_name="",
+    is_quicksend=True,
+    notes=None,
+    template_id=None,
+    role_overrides=None,
+):
+    """
+    Render the Knowcraft Offer Letter PDF directly and upload it via Zoho Sign
+    POST /requests -> PUT /requests/{id} (Signature & Sign Date widgets) -> /submit.
+    This avoids Zoho Sign template {{TF:PF:...}} white-box masking and clipping.
+    """
+    from .pdf_maker import generate_offer_letter_pdf
+
+    filename, pdf_bytes, _ = generate_offer_letter_pdf(
+        candidate,
+        annexure,
+        reconfirmed_joining_date,
+        branch_address=branch_address,
+        for_esign=True,
+    )
+    rects = _extract_offer_signature_field_rects(pdf_bytes)
+
+    access_token = get_access_token()
+    headers = {"Authorization": f"Zoho-oauthtoken {access_token}"}
+
+    actions, hr_orders, expiration_days, reminder_period = _resolve_offer_signatory_and_settings(
+        headers=headers,
+        candidate=candidate,
+        recipient_email=recipient_email,
+        template_id=template_id,
+        role_overrides=role_overrides,
+    )
+
+    request_body = {
+        "request_name": request_name,
+        "is_sequential": True,
+        "expiration_days": expiration_days,
+        "email_reminders": True,
+        "reminder_period": reminder_period,
+        "actions": actions,
+    }
+    if notes:
+        request_body["notes"] = notes
+
+    create_resp = requests.post(
+        f"{ZOHO_SIGN_URL}/requests",
+        headers=headers,
+        files={"file": (filename, pdf_bytes, "application/pdf")},
+        data={"data": json.dumps({"requests": request_body})},
+        timeout=45,
+    )
+    if create_resp.status_code >= 400:
+        raise ValueError(f"Zoho create request HTTP {create_resp.status_code}: {create_resp.text[:500]}")
+
+    create_data = create_resp.json()
+    req_obj = create_data.get("requests") or {}
+    request_id = req_obj.get("request_id")
+    doc_ids = req_obj.get("document_ids") or []
+    doc_id = doc_ids[0].get("document_id") if doc_ids else None
+    created_actions = sorted(req_obj.get("actions") or [], key=lambda a: a.get("signing_order") or 99)
+    if not request_id or not doc_id or not created_actions:
+        raise ValueError(f"Unexpected Zoho create request response: {create_resp.text[:500]}")
+
+    try:
+        updated_actions = []
+        for act in created_actions:
+            act_entry = {
+                "action_id": act["action_id"],
+                "recipient_name": act.get("recipient_name", ""),
+                "recipient_email": act.get("recipient_email", ""),
+                "action_type": act.get("action_type", "SIGN"),
+                "signing_order": act.get("signing_order", 1),
+            }
+            if (act.get("action_type") or "SIGN").upper() == "SIGN":
+                is_hr_act = act.get("signing_order") in hr_orders
+                act_entry["fields"] = _build_offer_zoho_action_fields(
+                    act["action_id"], doc_id, rects, is_hr=is_hr_act
+                )
+            updated_actions.append(act_entry)
+
+        put_resp = requests.put(
+            f"{ZOHO_SIGN_URL}/requests/{request_id}",
+            headers=headers,
+            data={
+                "data": json.dumps(
+                    {
+                        "requests": {
+                            "request_name": request_name,
+                            "actions": updated_actions,
+                        }
+                    }
+                )
+            },
+            timeout=30,
+        )
+        if put_resp.status_code >= 400:
+            raise ValueError(f"Zoho update fields HTTP {put_resp.status_code}: {put_resp.text[:500]}")
+
+        final_data = put_resp.json()
+        if final_data.get("code") not in (None, 0):
+            raise ValueError(f"Zoho update fields error: {put_resp.text[:500]}")
+
+        if is_quicksend:
+            submit_resp = requests.post(
+                f"{ZOHO_SIGN_URL}/requests/{request_id}/submit",
+                headers=headers,
+                timeout=30,
+            )
+            if submit_resp.status_code >= 400:
+                raise ValueError(f"Zoho submit HTTP {submit_resp.status_code}: {submit_resp.text[:500]}")
+            submit_data = submit_resp.json()
+            if submit_data.get("code") not in (None, 0):
+                raise ValueError(f"Zoho submit error: {submit_resp.text[:500]}")
+            return submit_data
+
+        return final_data
+    except Exception:
+        try:
+            requests.put(f"{ZOHO_SIGN_URL}/requests/{request_id}/delete", headers=headers, timeout=15)
+        except Exception:
+            pass
+        raise
+
+
 def send_offer_letter_v2_zoho(
     candidate,
     reconfirmed_joining_date=None,
@@ -1093,7 +1426,7 @@ def send_offer_letter_v2_zoho(
     zoho_only=False,
 ):
     """
-    [V2 WORKFLOW] Auto-generates and sends Offer Letter using Zoho template (or PDF maker fallback).
+    [V2 WORKFLOW] Auto-generates and sends Offer Letter via Zoho Sign direct PDF upload (or PDF maker fallback).
     Applies probation rules (US Taxation: 6m, other: 3m), reconfirmed joining date, and Remuneration Annexure B.
     Updates candidate status to 'offer_sent' and logs OfferDocument.
     Returns: dict with status, mode, and details.
@@ -1107,12 +1440,13 @@ def send_offer_letter_v2_zoho(
 
     annexure = getattr(candidate, "salary_annexure", None)
     template_id = (getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None) or "").strip() or None
+    has_zoho_creds = _has_zoho_oauth_config()
     candidate_display_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
     candidate_slug = slugify(candidate_display_name) or "candidate"
     recipient_email = (candidate.candidate_email or getattr(candidate, "email", None) or "").strip()
 
-    if zoho_only and not template_id:
-        raise ZohoSignDispatchError("ZOHO_OFFER_LETTER_TEMPLATE_ID is not configured.")
+    if zoho_only and not has_zoho_creds:
+        raise ZohoSignDispatchError("Zoho Sign credentials are not configured.")
     if zoho_only and not recipient_email:
         raise ZohoSignDispatchError("Candidate email is required to send the offer through Zoho Sign.")
 
@@ -1131,28 +1465,23 @@ def send_offer_letter_v2_zoho(
                 return existing
         return OfferDocument(application=candidate)
 
-    # 1. Attempt Zoho Sign Template createdocument if template ID configured
-    if template_id and recipient_email:
+    # 1. Dispatch rendered Offer Letter PDF directly to Zoho Sign (zero white-box template artifacts)
+    if has_zoho_creds and recipient_email:
         try:
-            prefill = build_offer_letter_v2_prefill(
-                candidate,
-                annexure,
-                reconfirmed_joining_date,
-                branch_address=branch_address,
-            )
-            resp_data = _create_zoho_template_document(
-                template_id=template_id,
+            resp_data = _create_zoho_offer_pdf_request(
                 candidate=candidate,
+                annexure=annexure,
+                reconfirmed_joining_date=reconfirmed_joining_date,
+                branch_address=branch_address,
                 recipient_email=recipient_email,
                 request_name=f"Offer Letter - {candidate_display_name}",
-                prefill=prefill,
                 is_quicksend=is_quicksend,
                 notes=(
                     f"Dear {candidate_display_name},\n\n"
                     f"Congratulations! Please review and sign your formal Offer Letter from Knowcraft Analytics.\n\n"
                     f"Regards,\nTeam HR"
                 ),
-                label_fallbacks={"Text-mrn4a3gj": "Designation"},
+                template_id=template_id,
                 role_overrides=role_overrides,
             )
             request_id = resp_data.get("requests", {}).get("request_id")
@@ -1184,11 +1513,11 @@ def send_offer_letter_v2_zoho(
                     candidate_display_name,
                     reason,
                 )
-            logger.info("Auto-generated and sent Offer Letter via Zoho Sign for %s", candidate_display_name)
+            logger.info("Auto-generated and sent Offer Letter via Zoho Sign PDF upload for %s", candidate_display_name)
 
             return {
                 "status": "success",
-                "mode": "zoho_template",
+                "mode": "zoho_pdf",
                 "request_id": request_id,
                 "document_id": doc_id,
                 "offer_document_id": str(offer_doc.id),
