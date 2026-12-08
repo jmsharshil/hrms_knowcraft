@@ -259,12 +259,12 @@ class SchedulerConfig(AppConfig):
                 "delay_seconds": 25,             # first run after 25s
                 "max_retries": 3,
             },
-            {
-                "task_type": "dept_head_weekly_report",
-                "interval_seconds": 604800,      # 7 days (weekly) — kept for fallback
-                "delay_seconds": _seconds_until_next_friday_630pm(),  # next Friday 18:30 IST
-                "max_retries": 2,
-            },
+            # {
+            #     "task_type": "dept_head_weekly_report",
+            #     "interval_seconds": 604800,      # 7 days (weekly) — kept for fallback
+            #     "delay_seconds": _seconds_until_next_friday_630pm(),  # next Friday 18:30 IST
+            #     "max_retries": 2,
+            # },
         ]
 
         import datetime as _dt
@@ -292,25 +292,25 @@ class SchedulerConfig(AppConfig):
             # runs, so reconcile() does not fire the report immediately.
             # The in-memory timer is then re-armed by reschedule_future_pending()
             # which runs right after _ensure_recurring_tasks().
-            if cfg["task_type"] == "dept_head_weekly_report" and pending_rows:
-                surviving_row = pending_rows[0]
-                from zoneinfo import ZoneInfo
-                ist = ZoneInfo("Asia/Kolkata")
-                sched_ist = surviving_row.scheduled_at.astimezone(ist)
-                is_misaligned = (sched_ist.weekday() != 4 or sched_ist.hour != 18 or sched_ist.minute != 30)
-                is_stale = surviving_row.scheduled_at <= tz.now()
+            # if cfg["task_type"] == "dept_head_weekly_report" and pending_rows:
+            #     surviving_row = pending_rows[0]
+            #     from zoneinfo import ZoneInfo
+            #     ist = ZoneInfo("Asia/Kolkata")
+            #     sched_ist = surviving_row.scheduled_at.astimezone(ist)
+            #     is_misaligned = (sched_ist.weekday() != 4 or sched_ist.hour != 18 or sched_ist.minute != 30)
+            #     is_stale = surviving_row.scheduled_at <= tz.now()
 
-                if is_stale or is_misaligned:
-                    new_delay = _seconds_until_next_friday_630pm()
-                    new_scheduled_at = tz.now() + _dt.timedelta(seconds=new_delay)
-                    ScheduledTask.objects.filter(id=surviving_row.id).update(
-                        scheduled_at=new_scheduled_at,
-                    )
-                    logger.info(
-                        "[SCHEDULER] Realigned 'dept_head_weekly_report' scheduled_at to %s IST (in %ds).",
-                        new_scheduled_at.astimezone(ist), new_delay,
-                    )
-                continue
+            #     if is_stale or is_misaligned:
+            #         new_delay = _seconds_until_next_friday_630pm()
+            #         new_scheduled_at = tz.now() + _dt.timedelta(seconds=new_delay)
+            #         ScheduledTask.objects.filter(id=surviving_row.id).update(
+            #             scheduled_at=new_scheduled_at,
+            #         )
+            #         logger.info(
+            #             "[SCHEDULER] Realigned 'dept_head_weekly_report' scheduled_at to %s IST (in %ds).",
+            #             new_scheduled_at.astimezone(ist), new_delay,
+            #         )
+            #     continue
 
             # ── Daily onboarding check / Joining date check: guard against stale or misaligned scheduled_at ─────
             if cfg["task_type"] in ("daily_onboarding_check", "joining_date_check") and pending_rows:
