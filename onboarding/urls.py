@@ -12,14 +12,17 @@ from .views import (
     OnboardingTaskViewSet, OnboardingTaskListViewSet, OnboardingJourneyAPI, DocumentEsignTaskViewSet,
     DownloadSurveyAPI, BulkSurveyDataAPI, ManageEngineRequestersAPI, VerifyD5DocumentAPI,
     DownloadInterviewFeedbackPDFAPIView,
+    # [V2 WORKFLOW] Auto-generation and preview APIs
+    GenerateSalaryAnnexureV2API, GenerateOfferLetterV2API,
+    PreviewSalaryAnnexureV2PDFAPI, PreviewOfferLetterV2PDFAPI,
 )
 from .utils.opensign import opensign_webhook
 from .utils.zoho_sign import zoho_sign_webhook
 from .views import send_offer_letter_view, bulk_send_offers, docusign_webhook
 
 router = DefaultRouter()
-# router.register(r"salary-annexures", SalaryAnnexureViewSet, basename="salary-annexure")
-# router.register(r"salary-annexure-history", SalaryAnnexureHistoryViewSet, basename="salary-annexure-history")
+router.register(r"salary-annexures", SalaryAnnexureViewSet, basename="salary-annexure")
+router.register(r"salary-annexure-history", SalaryAnnexureHistoryViewSet, basename="salary-annexure-history")
 router.register(r"email-logs", EmailLogViewSet, basename="email-logs")
 router.register(r"whatsapp-logs", WhatsAppLogViewSet, basename="whatsapp-logs")
 router.register(r"task-lists", OnboardingTaskListViewSet, basename="onboarding-task-lists")
@@ -46,6 +49,11 @@ urlpatterns = [
     path('send-for-offer-letter/<str:id>/',SendForOfferLetterEmailAPI.as_view(),name='send-for-offer-letter'),
     path('application/<str:id>/offer/revert/',RevertOfferAPIView.as_view(),name='revert-offer'),
     path('send-for-salary-annexure/<str:id>/',SendForSalaryAnnexureEmailAPI.as_view(),name='send-for-salary-annexure'),
+    # [V2 WORKFLOW] Auto-generation and preview routes
+    path('application/<str:id>/generate-salary-annexure/', GenerateSalaryAnnexureV2API.as_view(), name='generate-salary-annexure-v2'),
+    path('application/<str:id>/generate-offer-letter/', GenerateOfferLetterV2API.as_view(), name='generate-offer-letter-v2'),
+    path('application/<str:id>/salary-annexure/preview/', PreviewSalaryAnnexureV2PDFAPI.as_view(), name='preview-salary-annexure-v2'),
+    path('application/<str:id>/offer-letter/preview/', PreviewOfferLetterV2PDFAPI.as_view(), name='preview-offer-letter-v2'),
     path('application/<str:id>/initiate-onboarding/', InitiateOnboardingAPI.as_view(), name='initiate-onboarding'),
     path('application/<str:id>/resolve-escalation/', ResolveEscalationAPI.as_view(), name='resolve-escalation'),
     path('application/<str:id>/assign-buddy/', AssignBuddyAPI.as_view(), name='assign-buddy'),

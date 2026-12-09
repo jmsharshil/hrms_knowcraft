@@ -207,3 +207,20 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+Statutory Documents
+Joining Documents
+Workflow V2.xlsx
+ANNEXURE.pdf
+Offer Letter - Archit Jindal.pdf
+
+# Local archives and generated test outputs
+hrms_knowcraft.zip
+scripts/_clean_offer_draft_test.pdf
+scripts/_live_offer_sent.pdf
+scripts/_new_offer_tpl.json
+scripts/_raluuu_current_annexure.pdf
+scripts/_raluuu_fixed_annexure.pdf
+scripts/_tmp_p0_fields.py
+scripts/offer_template_full.json
+scripts/test_salary_annexure.pdf

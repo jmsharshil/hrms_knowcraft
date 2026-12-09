@@ -32,6 +32,76 @@ def html_to_pdf(html_content):
     pdf_buffer.seek(0)
     return pdf_buffer.read()
 
+
+def html_to_pdf_modern(html_content):
+    """
+    Render modern HTML + CSS3 (paged media, backgrounds, rotated headers) via WeasyPrint,
+    falling back to xhtml2pdf if WeasyPrint system libraries are unavailable.
+    """
+    try:
+        import weasyprint
+        return weasyprint.HTML(string=html_content).write_pdf()
+    except Exception:
+        return html_to_pdf(html_content)
+
+
+def _get_letterhead_path():
+    """Return absolute path to the official Knowcraft letterhead JPEG, or None if missing."""
+    import os
+
+    asset_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)),
+        "assets",
+        "knowcraft_letterhead.jpg",
+    )
+    return asset_path if os.path.exists(asset_path) else None
+
+
+def _get_letterhead_data_uri():
+    """Load the official Knowcraft letterhead JPEG as a base64 data URI for @page backgrounds."""
+    import base64
+
+    asset_path = _get_letterhead_path()
+    if not asset_path:
+        return ""
+    with open(asset_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def _overlay_letterhead_pdf(content_pdf_bytes, letterhead_path, for_esign=False, pagesize=None):
+    """
+    Place the Knowcraft letterhead image underneath every page of `content_pdf_bytes`
+    using ReportLab + pypdf (used when WeasyPrint is unavailable and xhtml2pdf renders content).
+    """
+    if not letterhead_path:
+        return content_pdf_bytes
+
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+
+    target_size = pagesize or A4
+    page_w, page_h = target_size
+    bg_h = (page_h - 4.5 * mm) if (for_esign and target_size == A4) else page_h
+
+    bg_buffer = BytesIO()
+    c = canvas.Canvas(bg_buffer, pagesize=target_size)
+    c.drawImage(letterhead_path, 0, 0, width=page_w, height=bg_h)
+    c.save()
+    bg_bytes = bg_buffer.getvalue()
+
+    content_reader = PdfReader(BytesIO(content_pdf_bytes))
+    writer = PdfWriter()
+    for content_page in content_reader.pages:
+        bg_page = PdfReader(BytesIO(bg_bytes)).pages[0]
+        bg_page.merge_page(content_page)
+        writer.add_page(bg_page)
+
+    out_buffer = BytesIO()
+    writer.write(out_buffer)
+    return out_buffer.getvalue()
+
 # def fill_pdf_overlay(template_path, data):
 #     # Create overlay in memory
 #     overlay_buffer = BytesIO()
@@ -334,14 +404,14 @@ def generate_approval_note_pdf(note):
 
     Returns: (filename, bytes, mimetype)
     """
-    import base64, requests as req_lib
+    import base64, html as html_lib, requests as req_lib
 
     # ── Logo ─────────────────────────────────────────────────────────────────
     logo_b64 = ""
     try:
         r = req_lib.get(
             "https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png",
-            timeout=8
+            timeout=3
         )
         if r.status_code == 200:
             logo_b64 = base64.b64encode(r.content).decode("utf-8")
@@ -355,19 +425,20 @@ def generate_approval_note_pdf(note):
         '<span style="font-size:22px; font-weight:700; color:#1e3a5f;">Knowcraft Analytics</span>'
     )
 
-    def clean_val(v, default="—"):
+    def clean_val(v, default="—", escape=True):
         if v is None:
             return default
         s = str(v).strip()
         if not s or s.lower() in {"none", "null", "undefined", "-", "—"}:
             return default
-        return s
+        return html_lib.escape(s) if escape else s
 
     # ── Data ─────────────────────────────────────────────────────────────────
     p = note.payload or {}
     cand = note.candidate
 
-    candidate_name = clean_val(p.get("candidate_name") or (cand.candidate_name if cand else None), default="N/A")
+    candidate_name_raw = clean_val(p.get("candidate_name") or (cand.candidate_name if cand else None), default="N/A", escape=False)
+    candidate_name = html_lib.escape(candidate_name_raw)
     designation = clean_val(p.get("designation") or (cand.job.mrf.designation.name if cand and cand.job and cand.job.mrf and cand.job.mrf.designation else None))
     department = clean_val(p.get("department") or (cand.job.mrf.department.name if cand and cand.job and cand.job.mrf and cand.job.mrf.department else None))
     experience = clean_val(p.get("experience") or (cand.experience_years if cand else None))
@@ -418,10 +489,10 @@ def generate_approval_note_pdf(note):
     hiring_type  = clean_val(p.get("hiring_type"))
     remarks      = clean_val(p.get("remarks"), default="")
 
-    approver_name  = note.manager.name if note.manager else "N/A"
-    created_by     = note.created_by.name if note.created_by else "N/A"
+    approver_name  = html_lib.escape(note.manager.name) if note.manager and note.manager.name else "N/A"
+    created_by     = html_lib.escape(note.created_by.name) if note.created_by and note.created_by.name else "N/A"
     created_at_str = note.created_at.strftime("%d %B %Y, %I:%M %p") if note.created_at else "N/A"
-    status_display = note.get_status_display() if note.status else (note.status or "N/A")
+    status_display = html_lib.escape(note.get_status_display() if note.status else (note.status or "N/A"))
 
     STATUS_BADGE = {
         "approved":          ("#d1fae5", "#065f46"),
@@ -515,6 +586,7 @@ def generate_approval_note_pdf(note):
 </div>
 
 <!-- Candidate Details -->
+<div style="page-break-inside:avoid;">
 {section_header_div("Candidate Details")}
 <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px; border-collapse:collapse;">
     {info_row("Name of Candidate", f"<strong>{candidate_name}</strong>", alt=True)}
@@ -524,8 +596,10 @@ def generate_approval_note_pdf(note):
     {info_row("Qualification", qualification, alt=True)}
     {info_row("Last Organization", last_org)}
 </table>
+</div>
 
 <!-- Interview Rounds -->
+<div style="page-break-inside:avoid;">
 {section_header_div("Interview Rounds – Interviewers")}
 <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px; border-collapse:collapse;">
     {info_row("HR Round", hr_interviewer, alt=True)}
@@ -534,7 +608,9 @@ def generate_approval_note_pdf(note):
     {info_row("Final Round", final_interviewer)}
     {info_row("Management / Client Round", mgmt_interviewer, alt=True)}
 </table>
+</div>
 
+<div style="page-break-inside:avoid;">
 {section_header_div("Interview Scores")}
 <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px; border-collapse:collapse;">
     {info_row("HR Round Score", hr_score, alt=True)}
@@ -543,8 +619,10 @@ def generate_approval_note_pdf(note):
     {info_row("Final Round Score", final_score)}
     {info_row("Management / Client Round Score", mgmt_score, alt=True)}
 </table>
+</div>
 
 <!-- Offer & Other Details -->
+<div style="page-break-inside:avoid;">
 {section_header_div("Offer &amp; Other Details")}
 <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px; border-collapse:collapse;">
     {info_row("Current / Last Drawn CTC", current_ctc, alt=True)}
@@ -557,6 +635,7 @@ def generate_approval_note_pdf(note):
     {info_row("New / Replacement", hiring_type)}
     {remarks_row}
 </table>
+</div>
 
 <p style="font-size:10px; color:#64748b; margin-top:20px; text-align:center;">
     This document is auto-generated by the Knowcraft HRMS. For queries, contact HR.
@@ -566,7 +645,7 @@ def generate_approval_note_pdf(note):
 </html>"""
 
     pdf_bytes = html_to_pdf(html)
-    safe = candidate_name.replace(" ", "_").replace("/", "_")
+    safe = candidate_name_raw.replace(" ", "_").replace("/", "_")
     filename = f"Approval_Note_{safe}.pdf"
     return (filename, pdf_bytes, "application/pdf")
 
@@ -986,4 +1065,1106 @@ def generate_interview_feedback_pdf(fb):
     pdf_bytes = html_to_pdf(html)
     safe = candidate_name.replace(" ", "_").replace("/", "_")
     filename = f"Interview_Feedback_{fb.interview_round or 'round'}_{safe}.pdf"
+    return (filename, pdf_bytes, "application/pdf")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Salary Annexure PDF (Matching ANNEXURE.pdf - 3 Pages)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _fmt_amt(val):
+    if val is None:
+        return "0"
+    try:
+        return f"{int(round(float(val))):,}"
+    except (ValueError, TypeError):
+        return str(val)
+
+def generate_salary_annexure_pdf(annexure):
+    """
+    Generates a high-fidelity 3-page Salary Annexure PDF matching ANNEXURE.pdf.
+    Page 1: Annexure A (Compensation & Benefits Statement, Fixed Pay, Statutory, Variable, CTC, Notes 1-3)
+    Page 2: Notes 4-9, Flexible Benefit Plan (FBP) Structure Table I, Note 1
+    Page 3: Notes 2-6 and separation policy
+    Returns: (filename, bytes_content, mimetype)
+    """
+    import html as html_lib
+
+    candidate = annexure.job_application
+    candidate_name_raw = getattr(candidate, "candidate_name", None) or "Candidate"
+    designation_raw = annexure.designation or (
+        candidate.job.designation.name
+        if candidate and candidate.job and candidate.job.designation
+        else "Employee"
+    )
+    candidate_name = html_lib.escape(str(candidate_name_raw))
+    designation = html_lib.escape(str(designation_raw))
+
+    # FBP Breakdown (Table I) — computed first so fbp_m can fallback when basket_allowances is 0
+    hra_m = float(annexure.hra or 0)
+    hra_a = hra_m * 12
+
+    child_edu_m = float(annexure.children_education_allowance or 0)
+    child_edu_a = child_edu_m * 12
+
+    internet_m = float(annexure.telephone_internet_allowance or 0)
+    internet_a = internet_m * 12
+
+    lta_m = float(annexure.leave_travel_allowance or 0)
+    lta_a = lta_m * 12
+
+    meal_m = float(annexure.meals_allowance or 0)
+    meal_a = meal_m * 12
+
+    conveyance_m = float(annexure.conveyance_allowance or 0)
+    conveyance_a = conveyance_m * 12
+
+    self_edu_m = float(annexure.books_periodicals or annexure.special_allowance or 0)
+    self_edu_a = self_edu_m * 12
+
+    total_fbp_m = hra_m + child_edu_m + internet_m + lta_m + meal_m + conveyance_m + self_edu_m
+
+    # Amounts
+    basic_m = float(annexure.basic_da or 0)
+    basic_a = basic_m * 12
+
+    fbp_m = float(annexure.basket_allowances or 0)
+    if fbp_m == 0:
+        fbp_m = total_fbp_m
+    fbp_a = fbp_m * 12
+
+    if total_fbp_m == 0:
+        total_fbp_m = fbp_m
+    total_fbp_a = total_fbp_m * 12
+
+    gross_fixed_m = float(annexure.gross_monthly or (basic_m + fbp_m))
+    gross_fixed_a = gross_fixed_m * 12
+
+    emp_pf_m = float(annexure.employer_pf or 0)
+    emp_pf_a = emp_pf_m * 12
+
+    emp_esic_m = float(annexure.employer_esic or 0)
+    emp_esic_a = emp_esic_m * 12
+
+    statutory_total_m = emp_pf_m + emp_esic_m
+    statutory_total_a = statutory_total_m * 12
+
+    total_fixed_m = gross_fixed_m + statutory_total_m
+    total_fixed_a = total_fixed_m * 12
+
+    insurance_m = float(annexure.employer_insurance or 0)
+    insurance_a = insurance_m * 12
+
+    variable_m = float(annexure.employer_variable_component or 0)
+    variable_a = variable_m * 12
+
+    gratuity_m = float(annexure.employer_gratuity or 0)
+    gratuity_a = gratuity_m * 12
+
+    var_total_m = insurance_m + variable_m + gratuity_m
+    var_total_a = var_total_m * 12
+
+    ctc_a = float(annexure.ctc_annual or (total_fixed_a + var_total_a))
+    ctc_m = ctc_a / 12 if ctc_a else 0
+
+    def note_row(num, text):
+        return (
+            f'<tr>'
+            f'<td width="4%" valign="top" style="width:4%; padding:2px 4px 2px 6px; border:0px none #ffffff;">{num}.</td>'
+            f'<td width="96%" valign="top" style="width:96%; padding:2px 0; border:0px none #ffffff;">{text}</td>'
+            f'</tr>'
+        )
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    @page {{
+        size: A4;
+        margin: 18mm 18mm 18mm 18mm;
+    }}
+    body {{
+        font-family: Calibri, Arial, Helvetica, sans-serif;
+        font-size: 9.5pt;
+        color: #000000;
+        line-height: 1.35;
+        margin: 0;
+        padding: 0;
+    }}
+    table.annex-table {{
+        width: 94%;
+        margin-left: 3%;
+        border-collapse: collapse;
+        margin-bottom: 10px;
+        font-size: 9.2pt;
+        table-layout: fixed;
+    }}
+    table.annex-table td, table.annex-table th {{
+        border: 0.75px solid #000000;
+        padding: 5px 8px;
+        vertical-align: middle;
+    }}
+    .navy {{
+        background-color: #163B63;
+        color: #FFFFFF;
+        font-weight: bold;
+    }}
+    .grey {{
+        background-color: #D9D9D9;
+        color: #000000;
+        font-weight: bold;
+    }}
+    .center {{
+        text-align: center;
+    }}
+    .bold {{
+        font-weight: bold;
+    }}
+    .notes-block {{
+        font-size: 9.2pt;
+        line-height: 1.45;
+        margin-top: 10px;
+    }}
+    table.notes-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 9.2pt;
+        line-height: 1.4;
+    }}
+    table.notes-table td {{
+        border: none;
+    }}
+    .page-break {{
+        page-break-after: always;
+    }}
+</style>
+</head>
+<body>
+
+<!-- ════════════════════════ PAGE 1 ════════════════════════ -->
+<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 19%;">
+        <col style="width: 39%;">
+        <col style="width: 21%;">
+        <col style="width: 21%;">
+    </colgroup>
+    <tr>
+        <td colspan="4" class="navy center" style="font-size: 10.5pt; padding: 5px;">ANNEXURE &ndash; A</td>
+    </tr>
+    <tr>
+        <td colspan="4" class="navy center" style="font-size: 9.8pt; text-decoration: underline; padding: 5px;">Compensation &amp; Benefits Statement*</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Employee Details</td>
+        <td width="39%" class="center bold" style="width: 39%;">Name:</td>
+        <td colspan="2" width="42%" class="center bold" style="width: 42%;">{candidate_name}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center bold" style="width: 39%;">Designation:</td>
+        <td colspan="2" width="42%" class="center bold" style="width: 42%;">{designation}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="grey center" style="width: 58%;">A. Fixed Pay Components</td>
+        <td width="21%" class="grey center" style="width: 21%;">Monthly Amount</td>
+        <td width="21%" class="grey center" style="width: 21%;">Annual Amount</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Fixed Pay<br>Components</td>
+        <td width="39%" class="center" style="width: 39%;">Basic Salary (Incl. DA)</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(basic_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(basic_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Flexible Benefit Plan (FBP) (Table I)</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(fbp_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(fbp_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Gross Fixed Compensation (A)</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(gross_fixed_m)}</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(gross_fixed_a)}</td>
+    </tr>
+</table>
+
+<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 19%;">
+        <col style="width: 39%;">
+        <col style="width: 21%;">
+        <col style="width: 21%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" width="58%" class="grey center" style="width: 58%;">B. Statutory Employer Contributions</td>
+        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
+        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Statutory Employer<br>Contributions</td>
+        <td width="39%" class="center" style="width: 39%;">Employer PF</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_pf_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_pf_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Employer ESIC</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_esic_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_esic_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="center bold" style="width: 58%;">Total Statutory Employer Contributions (B)</td>
+        <td width="21%" class="center bold" style="width: 21%;">{_fmt_amt(statutory_total_m)}</td>
+        <td width="21%" class="center bold" style="width: 21%;">{_fmt_amt(statutory_total_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="navy center" style="width: 58%;">C. Total Fixed Compensation (C = A+B)</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fixed_m)}</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fixed_a)}</td>
+    </tr>
+</table>
+
+<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 19%;">
+        <col style="width: 39%;">
+        <col style="width: 21%;">
+        <col style="width: 21%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" width="58%" class="grey center" style="width: 58%;">D. VARIABLE PAY &amp; EMPLOYEE BENEFITS</td>
+        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
+        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td rowspan="3" width="19%" class="grey center" style="width: 19%;">Variable Pay &amp;<br>Employee Benefits</td>
+        <td width="39%" class="center" style="width: 39%;">Insurance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(insurance_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(insurance_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Variable Pay</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(variable_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(variable_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Gratuity</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(gratuity_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(gratuity_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Total Variable Pay &amp; Employee Benefits (D)</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(var_total_m)}</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(var_total_a)}</td>
+    </tr>
+</table>
+
+<table class="annex-table" width="94%" cellpadding="0" cellspacing="0" style="margin-bottom: 14px;">
+    <colgroup>
+        <col style="width: 58%;">
+        <col style="width: 21%;">
+        <col style="width: 21%;">
+    </colgroup>
+    <tr>
+        <td width="58%" class="center bold" style="width: 58%;">Total Cost to the Company (E = C+D)</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(ctc_m)}</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(ctc_a)}</td>
+    </tr>
+</table>
+
+<div class="notes-block">
+    <div class="bold" style="margin-bottom: 6px;">Notes:</div>
+    <table class="notes-table" width="100%" cellpadding="0" cellspacing="0">
+        {note_row(1, "Gratuity is indicative in nature and payable subject to eligibility under applicable laws.")}
+        {note_row(2, "TDS will be computed as per the income tax rule.")}
+        {note_row(3, "All other terms and conditions of employment remain the same.")}
+    </table>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 2 ════════════════════════ -->
+<div class="notes-block" style="margin-top: 0;">
+    <table class="notes-table" width="100%" cellpadding="0" cellspacing="0">
+        {note_row(4, "Variable Pay is discretionary in nature and shall be payable subject to individual performance, Company performance, and applicable Company policies. Variable Pay will be released to those Crafters who are active Crafter (i.e., not resigned and not serving notice period).")}
+        {note_row(5, "The retention benefits will be provided as per policy as communicated by HR from time to time.")}
+        {note_row(6, "The Company reserves the right to revise or restructure compensation components and policies based on business or legal requirements.")}
+        {note_row(7, "This letter is confidential and should be read along with the appointment letter and Company HR policies.")}
+        {note_row(8, "This compensation structure does not guarantee continued employment or a fixed duration of employment.")}
+    </table>
+</div>
+
+<div class="center bold" style="margin-top: 14px; margin-bottom: 10px; font-size: 9.8pt;">
+    Break up of Flexible Compensation
+</div>
+<p style="font-size: 9.2pt; margin: 0 0 12px 0;">
+    Along with your Basic Salary and Provident Fund (PF), the following components are available in a way best suited for availing tax benefits.
+</p>
+
+<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 19%;">
+        <col style="width: 39%;">
+        <col style="width: 21%;">
+        <col style="width: 21%;">
+    </colgroup>
+    <tr>
+        <td colspan="4" class="navy center" style="font-size: 9.8pt;">Table I</td>
+    </tr>
+    <tr>
+        <td colspan="4" class="navy center" style="text-decoration: underline;">FLEXIBLE BENEFIT PLAN (FBP) STRUCTURE</td>
+    </tr>
+    <tr>
+        <td width="19%" class="navy center" style="width: 19%;">&nbsp;</td>
+        <td width="39%" class="navy center" style="width: 39%;">Description</td>
+        <td width="21%" class="navy center" style="width: 21%;">Monthly Amount</td>
+        <td width="21%" class="navy center" style="width: 21%;">Annual Amount</td>
+    </tr>
+    <tr>
+        <td rowspan="7" width="19%" class="grey center" style="width: 19%;">FLEXIBLE BENEFIT<br>PLAN (FBP)</td>
+        <td width="39%" class="center" style="width: 39%;">House Rent Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(hra_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(hra_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Children Education Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(child_edu_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(child_edu_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Internet Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(internet_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(internet_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Leave Travel Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(lta_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(lta_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Meal Coupon</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(meal_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(meal_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Conveyance Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(conveyance_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(conveyance_a)}</td>
+    </tr>
+    <tr>
+        <td width="39%" class="center" style="width: 39%;">Self-Education Allowance</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(self_edu_m)}</td>
+        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(self_edu_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Total FLEXIBLE BENEFIT PLAN (FBP)</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fbp_m)}</td>
+        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fbp_a)}</td>
+    </tr>
+</table>
+
+<div class="notes-block">
+    <table class="notes-table" width="100%" cellpadding="0" cellspacing="0">
+        {note_row(1, "Indicative take-home pay may vary due to income tax deductions, statutory deductions, employee benefit selections, attendance adjustments, or changes in applicable laws.")}
+    </table>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 3 ════════════════════════ -->
+<div class="notes-block" style="margin-top: 0;">
+    <table class="notes-table" width="100%" cellpadding="0" cellspacing="0">
+        {note_row(2, "FBP reimbursements, except Conveyance Allowance and Self Education Allowance, may be claimed under the old tax regime subject to valid supporting documents and applicable tax laws.")}
+        {note_row(3, "Meal coupon benefits shall be governed by applicable tax laws and Company policy and may be availed under both old and new tax regimes, subject to prevailing regulations.")}
+        {note_row(4, "Flexible benefits, reimbursements, and allowances are subject to Company policy and applicable statutory/tax regulations.")}
+        {note_row(5, "Any unclaimed FBP amounts may be treated as taxable income at the end of the financial year, in accordance with applicable tax laws.")}
+        {note_row(6, "The Company does not guarantee tax savings under FBP, and Crafters are encouraged to consult a tax advisor for personalized guidance.")}
+    </table>
+    <p style="margin-top: 12px;">
+        In the event of separation from the Company, eligibility for FBP reimbursements will be governed by Company policy.
+    </p>
+</div>
+
+</body>
+</html>"""
+
+    pdf_bytes = html_to_pdf_modern(html)
+    safe = candidate_name_raw.replace(" ", "_").replace("/", "_")
+    filename = f"Salary_Annexure_{safe}.pdf"
+    return (filename, pdf_bytes, "application/pdf")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Offer Letter PDF (Matching Offer Letter - Archit Jindal.pdf - 5 Pages)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def compute_offer_compensation(annexure):
+    """
+    Compute monthly and annual compensation components from a SalaryAnnexure instance (or None).
+    Falls back to summing employer/employee components when aggregate totals on the model are zero.
+    """
+    basic_m = float(annexure.basic_da or 0) if annexure else 0
+    hra_m = float(annexure.hra or 0) if annexure else 0
+    med_m = float(annexure.medical_allowance or 0) if annexure else 0
+    lta_m = float(annexure.leave_travel_allowance or 0) if annexure else 0
+    tel_m = float(annexure.telephone_internet_allowance or 0) if annexure else 0
+    books_m = float(annexure.books_periodicals or 0) if annexure else 0
+    uniform_m = float(annexure.uniform_allowance or 0) if annexure else 0
+    driver_m = float(annexure.driver_salary or 0) if annexure else 0
+    car_m = float(annexure.car_maintenance or 0) if annexure else 0
+    meal_m = float(annexure.meals_allowance or 0) if annexure else 0
+    special_m = float(annexure.special_allowance or 0) if annexure else 0
+    child_edu_m = float(annexure.children_education_allowance or 0) if annexure else 0
+    conveyance_m = float(annexure.conveyance_allowance or 0) if annexure else 0
+
+    basket_m = float(annexure.basket_allowances or 0) if annexure else 0
+    if basket_m == 0:
+        basket_m = (
+            hra_m + med_m + lta_m + tel_m + books_m + uniform_m
+            + driver_m + car_m + meal_m + special_m + child_edu_m + conveyance_m
+        )
+
+    gross_m = float(annexure.gross_monthly or 0) if annexure else 0
+    if gross_m == 0:
+        gross_m = basic_m + basket_m
+
+    emp_pf_m = float(annexure.employer_pf or 0) if annexure else 0
+    emp_ins_m = float(annexure.employer_insurance or 0) if annexure else 0
+    emp_var_m = float(annexure.employer_variable_component or 0) if annexure else 0
+    emp_grat_m = float(annexure.employer_gratuity or 0) if annexure else 0
+    emp_esic_m = float(annexure.employer_esic or 0) if annexure else 0
+
+    emp_total_m = float(annexure.employer_total or 0) if annexure else 0
+    if emp_total_m == 0:
+        emp_total_m = emp_pf_m + emp_ins_m + emp_var_m + emp_grat_m + emp_esic_m
+
+    ctc_a = float(annexure.ctc_annual or 0) if annexure else 0
+    if ctc_a == 0:
+        ctc_a = (gross_m + emp_total_m) * 12
+    ctc_m = ctc_a / 12 if ctc_a else (gross_m + emp_total_m)
+
+    ee_pt_m = float(annexure.employee_pt or 0) if annexure else 0
+    ee_pf_m = float(annexure.employee_pf or 0) if annexure else 0
+    ee_esic_m = float(annexure.employee_esic or 0) if annexure else 0
+
+    ee_total_m = float(annexure.employee_total or 0) if annexure else 0
+    if ee_total_m == 0:
+        ee_total_m = ee_pt_m + ee_pf_m + ee_esic_m
+
+    net_m = float(annexure.net_monthly or 0) if annexure else 0
+    if net_m == 0:
+        net_m = gross_m - ee_total_m
+
+    return {
+        "basic_m": basic_m, "basic_a": basic_m * 12,
+        "hra_m": hra_m, "hra_a": hra_m * 12,
+        "med_m": med_m, "med_a": med_m * 12,
+        "lta_m": lta_m, "lta_a": lta_m * 12,
+        "tel_m": tel_m, "tel_a": tel_m * 12,
+        "books_m": books_m, "books_a": books_m * 12,
+        "uniform_m": uniform_m, "uniform_a": uniform_m * 12,
+        "driver_m": driver_m, "driver_a": driver_m * 12,
+        "car_m": car_m, "car_a": car_m * 12,
+        "meal_m": meal_m, "meal_a": meal_m * 12,
+        "special_m": special_m, "special_a": special_m * 12,
+        "child_edu_m": child_edu_m, "child_edu_a": child_edu_m * 12,
+        "conveyance_m": conveyance_m, "conveyance_a": conveyance_m * 12,
+        "basket_m": basket_m, "basket_a": basket_m * 12,
+        "gross_m": gross_m, "gross_a": gross_m * 12,
+        "emp_pf_m": emp_pf_m, "emp_pf_a": emp_pf_m * 12,
+        "emp_ins_m": emp_ins_m, "emp_ins_a": emp_ins_m * 12,
+        "emp_var_m": emp_var_m, "emp_var_a": emp_var_m * 12,
+        "emp_grat_m": emp_grat_m, "emp_grat_a": emp_grat_m * 12,
+        "emp_esic_m": emp_esic_m, "emp_esic_a": emp_esic_m * 12,
+        "emp_total_m": emp_total_m, "emp_total_a": emp_total_m * 12,
+        "ctc_m": ctc_m, "ctc_a": ctc_a,
+        "ee_pt_m": ee_pt_m, "ee_pt_a": ee_pt_m * 12,
+        "ee_pf_m": ee_pf_m, "ee_pf_a": ee_pf_m * 12,
+        "ee_esic_m": ee_esic_m, "ee_esic_a": ee_esic_m * 12,
+        "ee_total_m": ee_total_m, "ee_total_a": ee_total_m * 12,
+        "net_m": net_m, "net_a": net_m * 12,
+    }
+
+
+def generate_offer_letter_pdf(
+    candidate,
+    annexure=None,
+    reconfirmed_joining_date=None,
+    branch_address=None,
+    for_esign=False,
+):
+    """
+    Generates a high-fidelity 5-page Offer Letter PDF matching Offer Letter - Archit Jindal.pdf.
+    Page 1 & 2: Offer Letter with candidate details, terms, conditions, signature blocks
+    Page 3: Annexure A (Candidate details, probation period [US Taxation: 6m, other: 3m], notice periods)
+    Page 4: Joining Formalities checklist table & 10:30 AM reporting instructions
+    Page 5: Annexure B (Statement of Remuneration & Benefits with full breakdown)
+    Returns: (filename, bytes_content, mimetype)
+    """
+    import html as html_lib
+    from .zoho_sign import resolve_branch_location
+
+    if annexure is None:
+        annexure = getattr(candidate, "salary_annexure", None)
+
+    candidate_name_raw = getattr(candidate, "candidate_name", None) or "Candidate"
+    designation_raw = (annexure.designation if annexure and annexure.designation else None) or (
+        candidate.job.designation.name
+        if candidate and candidate.job and candidate.job.designation
+        else "Associate"
+    )
+    candidate_name = html_lib.escape(str(candidate_name_raw))
+    designation = html_lib.escape(str(designation_raw))
+
+    department_raw = ""
+    try:
+        department_raw = candidate.job.department.name or ""
+    except Exception:
+        pass
+    department = html_lib.escape(str(department_raw))
+    if department_raw:
+        dept_suffix = f" ({department})" if "team" in department_raw.lower() else f" ({department} team)"
+        position_with_dept = f"{designation}{dept_suffix}"
+    else:
+        position_with_dept = designation
+
+    location_raw, resolved_branch_address_raw = resolve_branch_location(candidate, branch_address)
+    location = html_lib.escape(str(location_raw))
+    resolved_branch_address = html_lib.escape(str(resolved_branch_address_raw))
+
+    # Address
+    address_lines = []
+    try:
+        onboarding_form = getattr(candidate, "onboarding_form", None)
+        if onboarding_form and onboarding_form.current_address:
+            address_lines = [line.strip() for line in onboarding_form.current_address.splitlines() if line.strip()]
+    except Exception:
+        pass
+    if not address_lines:
+        loc = getattr(candidate, "location", None) or getattr(candidate, "address", None)
+        if loc:
+            address_lines = [str(loc).strip()]
+        else:
+            address_lines = ["India"]
+
+    address_html = "<br>".join(html_lib.escape(line) for line in address_lines)
+
+    # Dates
+    from django.utils import timezone
+    today = timezone.now().date()
+    today_formatted = today.strftime("%B %d, %Y")
+
+    joining_date_obj = reconfirmed_joining_date or candidate.joining_date or today
+    if isinstance(joining_date_obj, str):
+        try:
+            from datetime import datetime
+            joining_date_obj = datetime.strptime(joining_date_obj, "%Y-%m-%d").date()
+        except Exception:
+            pass
+    joining_date_str = joining_date_obj.strftime("%B %d, %Y") if hasattr(joining_date_obj, "strftime") else str(joining_date_obj)
+
+    # Probation rule from Workflow V2.xlsx:
+    # US Taxation Team: 6 months, Other departments: 3 months
+    dept_lower = department_raw.lower()
+    if "taxation" in dept_lower or "tax" in dept_lower:
+        probation_period = "6 months"
+        probation_words = "six (6) months"
+    else:
+        probation_period = "3 months"
+        probation_words = "three (3) months"
+
+    comp = compute_offer_compensation(annexure)
+    basic_m, basic_a = comp["basic_m"], comp["basic_a"]
+    hra_m, hra_a = comp["hra_m"], comp["hra_a"]
+    med_m, med_a = comp["med_m"], comp["med_a"]
+    lta_m, lta_a = comp["lta_m"], comp["lta_a"]
+    tel_m, tel_a = comp["tel_m"], comp["tel_a"]
+    books_m, books_a = comp["books_m"], comp["books_a"]
+    uniform_m, uniform_a = comp["uniform_m"], comp["uniform_a"]
+    driver_m, driver_a = comp["driver_m"], comp["driver_a"]
+    car_m, car_a = comp["car_m"], comp["car_a"]
+    meal_m, meal_a = comp["meal_m"], comp["meal_a"]
+    special_m, special_a = comp["special_m"], comp["special_a"]
+    child_edu_m, child_edu_a = comp["child_edu_m"], comp["child_edu_a"]
+    conveyance_m, conveyance_a = comp["conveyance_m"], comp["conveyance_a"]
+    basket_m, basket_a = comp["basket_m"], comp["basket_a"]
+    gross_m, gross_a = comp["gross_m"], comp["gross_a"]
+    emp_pf_m, emp_pf_a = comp["emp_pf_m"], comp["emp_pf_a"]
+    emp_ins_m, emp_ins_a = comp["emp_ins_m"], comp["emp_ins_a"]
+    emp_var_m, emp_var_a = comp["emp_var_m"], comp["emp_var_a"]
+    emp_grat_m, emp_grat_a = comp["emp_grat_m"], comp["emp_grat_a"]
+    emp_esic_m, emp_esic_a = comp["emp_esic_m"], comp["emp_esic_a"]
+    emp_total_m, emp_total_a = comp["emp_total_m"], comp["emp_total_a"]
+    ctc_m, ctc_a = comp["ctc_m"], comp["ctc_a"]
+    ee_pt_m, ee_pt_a = comp["ee_pt_m"], comp["ee_pt_a"]
+    ee_pf_m, ee_pf_a = comp["ee_pf_m"], comp["ee_pf_a"]
+    ee_esic_m, ee_esic_a = comp["ee_esic_m"], comp["ee_esic_a"]
+    ee_total_m, ee_total_a = comp["ee_total_m"], comp["ee_total_a"]
+    net_m, net_a = comp["net_m"], comp["net_a"]
+
+    letterhead_path = _get_letterhead_path()
+    letterhead_uri = _get_letterhead_data_uri()
+    letterhead_img_html = (
+        f'<img src="{letterhead_uri}" class="letterhead-bg" alt="">'
+        if letterhead_uri
+        else ""
+    )
+
+    date_line = "Date:" if for_esign else f"Date: {today_formatted}"
+
+    def _build_html(bg_img_html):
+        return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+    @page {{
+        size: letter;
+        margin: 0.90in 0.98in 1.22in 0.98in;
+    }}
+    body {{
+        font-family: "Century Gothic", "CenturyGothic", "TeX Gyre Adventor", "URW Gothic", Arial, sans-serif;
+        font-size: 11pt;
+        color: #000000;
+        line-height: 1.24;
+        margin: 0;
+        padding: 0;
+        background-color: transparent;
+    }}
+    .letterhead-bg {{
+        position: fixed;
+        top: -0.90in;
+        left: -0.98in;
+        width: 8.5in;
+        height: 11in;
+        z-index: -1;
+    }}
+    p {{
+        margin: 0 0 9.5pt 0;
+        text-align: justify;
+    }}
+    .page-break {{
+        page-break-after: always;
+    }}
+    .section-heading {{
+        font-size: 12pt;
+        font-weight: bold;
+        text-decoration: underline;
+        text-align: center;
+        margin-top: 28pt;
+        margin-bottom: 12pt;
+    }}
+    table.offer-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5pt;
+        margin-top: 0;
+        margin-bottom: 10pt;
+        table-layout: fixed;
+        background-color: transparent;
+    }}
+    table.offer-table th, table.offer-table td {{
+        border: 0.75pt solid #000000;
+        padding: 5pt 8pt;
+        vertical-align: middle;
+        word-wrap: break-word;
+    }}
+    table.annex-a-table {{
+        margin-top: 0;
+        font-size: 12pt;
+    }}
+    table.annex-a-table td {{
+        padding: 6.5pt 8pt;
+    }}
+    .navy-hdr {{
+        background-color: #134F9D;
+        color: #FFFFFF;
+        font-weight: bold;
+    }}
+    .navy-sub {{
+        background-color: #134F9D;
+        color: #FFFFFF;
+        font-weight: bold;
+    }}
+    .grey-side {{
+        background-color: #C4C6C6;
+        color: #000000;
+        font-weight: bold;
+        text-align: center;
+        vertical-align: middle;
+        padding: 2pt 3pt;
+        font-size: 8pt;
+        line-height: 1.15;
+    }}
+    .vertical-label {{
+        font-size: 8pt;
+        font-weight: bold;
+        display: block;
+        line-height: 1.15;
+        text-align: center;
+    }}
+    .total-row {{
+        background-color: #ECECEC;
+        font-weight: bold;
+    }}
+    .text-right {{
+        text-align: right;
+    }}
+    .text-center {{
+        text-align: center;
+    }}
+    .bold {{
+        font-weight: bold;
+    }}
+    table.remun-hdr {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 10.5pt;
+        margin-top: 0;
+        margin-bottom: 0;
+        table-layout: fixed;
+    }}
+    table.remun-hdr td {{
+        border: 0.75pt solid #000000;
+        padding: 2pt 6pt;
+        vertical-align: middle;
+        line-height: 1.12;
+    }}
+    table.remun-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 9pt;
+        margin-top: 0;
+        margin-bottom: 3pt;
+        table-layout: fixed;
+    }}
+    table.remun-table td, table.remun-table th {{
+        border: 0.75pt solid #000000;
+        border-top: none;
+        padding: 1.3pt 5pt;
+        vertical-align: middle;
+        line-height: 1.1;
+    }}
+    .notes-b {{
+        font-size: 8.5pt;
+        line-height: 1.18;
+        margin-top: 2pt;
+    }}
+    .notes-b ul {{
+        margin: 1.5pt 0 0 0;
+        padding-left: 16pt;
+    }}
+    .notes-b li {{
+        margin-bottom: 0.5pt;
+    }}
+</style>
+</head>
+<body>
+{bg_img_html}
+
+<!-- ════════════════════════ PAGE 1 ════════════════════════ -->
+<div style="margin-bottom: 10pt; font-size: 11pt;">
+    {today_formatted}
+</div>
+
+<div style="margin-bottom: 16pt; line-height: 1.3; font-size: 11pt;">
+    <strong>Mr./Ms. {candidate_name}</strong><br>
+    {address_html}
+</div>
+
+<p>
+    Knowcraft Analytics Private Limited (&ldquo;Company&rdquo;) is pleased to offer you the position of a <strong>{position_with_dept}</strong> based in <strong>{location}</strong>. We believe your skills and experience are an excellent match for our company and we are excited about the prospect of you joining our organization on <strong>{joining_date_str}</strong>. The detailed specification of your full-time employment is mentioned in Annexure A.
+</p>
+
+<p>
+    A detailed role and responsibility for the position will be explained to you when you join us, and you will be required to enter into a detailed service agreement. Upon successful completion of your probationary period, you will be appointed as a permanent employee of the Company. Your probation period will be of <strong>{probation_words}</strong>, and you will be deemed to be on probation till you receive the letter of confirmation in writing from the management.
+</p>
+
+<p>
+    Your total cost to the company (&ldquo;<strong>CTC</strong>&rdquo;) is <strong>Rs. {_fmt_amt(ctc_a)}/-</strong>. The details of your compensation breakdown, including benefits, if any, are provided in the attached <u>Annexure B</u>.
+</p>
+
+<p>
+    This letter, along with the agreement setting out the terms and conditions of your employment to be entered into between you and the Company at the time of joining, will represent the entire agreement between you and the Company, and will supersede any and all prior representations or agreements, whether written or oral. This offer is contingent upon you agreeing to all such terms and conditions, including but not limited to any agreements relating to proprietary rights between you and the Company. This letter may not be modified or amended except by a written agreement signed by you and the Company.
+</p>
+
+<p>
+    We wish to impress upon you that we do not want you to bring with you any confidential or proprietary material of any former employer, or to violate any other obligation to your former employers. Further, you represent that you are not subject to any restrictions that prevent you from working for the Company.
+</p>
+
+<p>
+    This offer is conditional and is subject to receipt of a satisfactory report on all background checks including but not limited to your academic and professional qualification, experience, past employment details, references, and other matters.
+</p>
+
+<p>
+    The present employment is offered to you based on information/particulars provided by you and in the event, if it is discovered at any stage that any information/ particulars and/or details provided by you are incorrect and /or any material information has been withheld/ suppressed, the offer and consequent appointment shall stand cancelled with immediate effect.
+</p>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 2 ════════════════════════ -->
+<p>
+    The management further reserves the right to take recourse to any remedies available under the available laws in such an eventuality which may result in termination also.
+</p>
+
+<p>
+    We request that you confirm your acceptance of this offer on or before <strong>48 hours</strong> as a token of your acceptance of the terms and conditions of your employment. Your signature below will acknowledge that you have read, understood, and agreed to the terms and conditions of this offer.
+</p>
+
+<p>
+    Please note that the terms and conditions of your employment, including all elements of your compensation package, are completely confidential and are not to be disclosed to or discussed with anybody except your legal counsel, without appropriate authorization of the Company&rsquo;s management.
+</p>
+
+<p>
+    We are pleased that you will be joining our team. Congratulations and welcome to Knowcraft.
+</p>
+
+<p style="margin: 22pt 0 32pt 0; text-align: left; font-size: 11pt; line-height: 1.35;">
+    For <strong>Knowcraft Analytics Private Limited</strong>
+</p>
+<p style="margin: 0; text-align: left; font-size: 11pt; line-height: 1.35;">
+    ______________________<br>
+    Authorized Signatory<br>
+    Knowcraft Analytics Private Limited
+</p>
+
+<p style="margin: 26pt 0 32pt 0; text-align: left; font-size: 11pt; line-height: 1.35;">
+    Accepted and agreed to by:
+</p>
+<p style="margin: 0; text-align: left; font-size: 11pt; line-height: 1.35;">
+    _______________________<br>
+    {candidate_name}
+</p>
+<div style="margin-top: 8pt; font-size: 11pt;">{date_line}</div>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 3 ════════════════════════ -->
+<p style="margin: 0 0 28pt 0; font-size: 1pt; line-height: 1pt;">&nbsp;</p>
+<table class="offer-table annex-a-table" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 45%;">
+        <col style="width: 55%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Annexure A</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Name:</td>
+        <td width="55%" style="width: 55%;">{candidate_name}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Designation:</td>
+        <td width="55%" style="width: 55%;">{designation}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Department:</td>
+        <td width="55%" style="width: 55%;">{department}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Date of Joining:</td>
+        <td width="55%" style="width: 55%;">{joining_date_str}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Office / Branch Address:</td>
+        <td width="55%" style="width: 55%;">{resolved_branch_address}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Probation Period:</td>
+        <td width="55%" style="width: 55%;">{probation_period}</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Notice Period (On Probation):</td>
+        <td width="55%" style="width: 55%;">1 Month</td>
+    </tr>
+    <tr>
+        <td width="45%" class="bold" style="width: 45%;">Notice Period (After Confirmation):</td>
+        <td width="55%" style="width: 55%;">2 Months</td>
+    </tr>
+</table>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 4 ════════════════════════ -->
+<div class="section-heading">JOINING FORMALITIES</div>
+<p style="text-align: left; font-size: 12pt; margin-bottom: 10pt;">
+    As a part of joining formality, you are required to submit the list of documents given below:
+</p>
+
+<table class="offer-table" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom: 16pt; font-size: 11.5pt;">
+    <colgroup>
+        <col style="width: 72%;">
+        <col style="width: 15.5%;">
+        <col style="width: 12.5%;">
+    </colgroup>
+    <tr>
+        <td colspan="3" bgcolor="#134F9D" class="navy-sub" style="background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 11pt;">Joining Checklist</td>
+    </tr>
+    <tr style="font-size: 11pt;">
+        <td width="72%" style="width: 72%;">Documents Required</td>
+        <td width="15.5%" class="text-center" style="width: 15.5%;">No. of Copies</td>
+        <td width="12.5%" class="text-center" style="width: 12.5%;">Status</td>
+    </tr>
+    <tr><td width="72%" style="width: 72%;">Passport size color photo</td><td width="15.5%" class="text-center" style="width: 15.5%;">4</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of passport</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of PAN card</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of Election card OR Driving License</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of Aadhar Card</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of all degree certificates</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of all final year mark sheets</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Last 3 months payslip (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of resignation letter (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+    <tr><td width="72%" style="width: 72%;">Copy of relieving letter/service certificate (If applicable)</td><td width="15.5%" class="text-center" style="width: 15.5%;">2</td><td width="12.5%" style="width: 12.5%;">&nbsp;</td></tr>
+</table>
+
+<p style="font-weight: bold; text-align: left; font-size: 11pt; margin-bottom: 12pt;">
+    You are requested to report to the office on the first day ({joining_date_str}) at 10:30 AM.
+</p>
+<p style="text-align: left; font-size: 11pt;">
+    If you wish to discuss any details of this offer, please feel free to contact us.
+</p>
+
+<div class="page-break"></div>
+
+<!-- ════════════════════════ PAGE 5 ════════════════════════ -->
+<table class="remun-hdr" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 13%;">
+        <col style="width: 39%;">
+        <col style="width: 48%;">
+    </colgroup>
+    <tr>
+        <td colspan="3" class="text-center bold">ANNEXURE &ndash; B</td>
+    </tr>
+    <tr>
+        <td colspan="3" class="text-center bold" style="text-decoration: underline;">Statement of Remuneration and Benefits</td>
+    </tr>
+    <tr>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Name:</td>
+        <td width="48%" class="text-center bold" style="width: 48%; font-size: 10pt;">{candidate_name}</td>
+    </tr>
+    <tr>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Designation:</td>
+        <td width="48%" class="text-center bold" style="width: 48%; font-size: 10pt;">{designation}</td>
+    </tr>
+</table>
+<table class="remun-table" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 13%;">
+        <col style="width: 39%;">
+        <col style="width: 24%;">
+        <col style="width: 24%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Details</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Monthly Amount</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold; font-size: 10.5pt;">Annual Amount</td>
+    </tr>
+    <tr>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" style="width: 39%;">Basic +DA</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(basic_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(basic_a)}</td>
+    </tr>
+    <tr>
+        <td width="13%" style="width: 13%;">&nbsp;</td>
+        <td width="39%" class="bold" style="width: 39%;">BASKET OF ALLOWANCES</td>
+        <td width="24%" class="text-right bold" style="width: 24%;">{_fmt_amt(basket_m)}</td>
+        <td width="24%" class="text-right bold" style="width: 24%;">{_fmt_amt(basket_a)}</td>
+    </tr>
+    <tr>
+        <td rowspan="12" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Basket of<br>Allowances</span></td>
+        <td width="39%" style="width: 39%;">HRA</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(hra_a)}</td>
+    </tr>
+    <tr><td width="39%" style="width: 39%;">Medical Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(med_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(med_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Leave Travel Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(lta_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(lta_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Telephone / Internet Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(tel_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(tel_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Books and Periodicals</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(books_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(books_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Uniform Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(uniform_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(uniform_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Driver&rsquo;s Salary</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(driver_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(driver_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Car Maintenance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(car_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(car_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Meals Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(meal_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(meal_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Special Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(special_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(special_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Children Education Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(child_edu_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Conveyance Allowance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(conveyance_a)}</td></tr>
+    <tr>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Gross</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(gross_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(gross_a)}</td>
+    </tr>
+    <tr>
+        <td rowspan="6" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Employer<br>Contribution</span></td>
+        <td width="39%" style="width: 39%;">PF</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_pf_a)}</td>
+    </tr>
+    <tr><td width="39%" style="width: 39%;">Insurance</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_ins_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_ins_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Variable Component</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_var_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_var_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">Gratuity</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_grat_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">ESIC (Gross*3.25%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(emp_esic_a)}</td></tr>
+    <tr>
+        <td width="39%" bgcolor="#ECECEC" class="total-row" style="width: 39%; background-color: #ECECEC; font-weight: bold;">TOTAL</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(emp_total_m)}</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(emp_total_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">CTC</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(ctc_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(ctc_a)}</td>
+    </tr>
+    <tr>
+        <td rowspan="4" width="13%" bgcolor="#C4C6C6" class="grey-side" style="width: 13%; background-color: #C4C6C6; color: #000000; font-weight: bold; padding: 2pt 3pt;"><span class="vertical-label">Employee<br>Contribution</span></td>
+        <td width="39%" style="width: 39%;">PT</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_m)}</td>
+        <td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pt_a)}</td>
+    </tr>
+    <tr><td width="39%" style="width: 39%;">PF</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_pf_a)}</td></tr>
+    <tr><td width="39%" style="width: 39%;">ESIC (Gross*0.75%)</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_m)}</td><td width="24%" class="text-right" style="width: 24%;">{_fmt_amt(ee_esic_a)}</td></tr>
+    <tr>
+        <td width="39%" bgcolor="#ECECEC" class="total-row" style="width: 39%; background-color: #ECECEC; font-weight: bold;">TOTAL</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(ee_total_m)}</td>
+        <td width="24%" bgcolor="#ECECEC" class="text-right total-row" style="width: 24%; background-color: #ECECEC; font-weight: bold;">{_fmt_amt(ee_total_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="52%" bgcolor="#134F9D" class="navy-sub" style="width: 52%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">Net Salary</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(net_m)}</td>
+        <td width="24%" bgcolor="#134F9D" class="navy-sub text-right" style="width: 24%; background-color: #134F9D; color: #FFFFFF; font-weight: bold;">{_fmt_amt(net_a)}</td>
+    </tr>
+</table>
+
+<div class="notes-b">
+    <strong style="text-decoration: underline;">Notes:</strong>
+    <ul>
+        <li>Gratuity payable as per Gratuity Act, 1972.</li>
+        <li>TDS will be computed as per the income tax rule.</li>
+        <li>Statutory compliance would be as per prevalent norms now or in future.</li>
+        <li>Insurance will start on the successful completion of 45 days of your service.</li>
+        <li>Variable Component will be paid based on performance to those crafters who are active (not resigned / not on notice period).</li>
+        <li>This offer is issued as per the current wage structure at Knowcraft, the salary breakup will be revised upon implementation of the New Wage Code from April 2026.</li>
+    </ul>
+</div>
+
+</body>
+</html>"""
+
+    try:
+        if html_to_pdf_modern.__name__ != "html_to_pdf_modern":
+            # Monkeypatched in tests (e.g. forced fallback to html_to_pdf)
+            if html_to_pdf_modern is html_to_pdf:
+                from reportlab.lib.pagesizes import letter
+                raw_pdf = html_to_pdf(_build_html(""))
+                pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign, pagesize=letter)
+            else:
+                pdf_bytes = html_to_pdf_modern(_build_html(letterhead_img_html))
+        else:
+            import weasyprint
+            pdf_bytes = weasyprint.HTML(string=_build_html(letterhead_img_html)).write_pdf()
+    except Exception:
+        from reportlab.lib.pagesizes import letter
+        raw_pdf = html_to_pdf(_build_html(""))
+        pdf_bytes = _overlay_letterhead_pdf(raw_pdf, letterhead_path, for_esign=for_esign, pagesize=letter)
+
+    safe = candidate_name_raw.replace(" ", "_").replace("/", "_")
+    filename = f"Offer_Letter_{safe}.pdf"
     return (filename, pdf_bytes, "application/pdf")

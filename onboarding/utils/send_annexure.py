@@ -265,6 +265,20 @@ Regards,
 Recruitment Team
 Knowcraft Analytics Private Limited
             """
+        annexure_attachment = None
+        docs = getattr(candidate, "documents", None)
+        if not docs or not getattr(docs, "salary_annexure", None):
+            try:
+                from .zoho_sign import send_salary_annexure_v2_zoho
+                send_salary_annexure_v2_zoho(candidate, annexure)
+                candidate.refresh_from_db()
+                docs = getattr(candidate, "documents", None)
+            except Exception as exc:
+                logger.warning("Could not auto-generate salary annexure PDF before email: %s", exc)
+        if docs:
+            from .annexure_attachment import get_annexure_attachment
+            annexure_attachment = get_annexure_attachment(docs)
+
         for approver in approvers:
             personalized_html = build_html_content(approver)
             if approver.email:
@@ -273,6 +287,7 @@ Knowcraft Analytics Private Limited
                     text="Please view this email in HTML format.",
                     to=approver.email,
                     template=personalized_html,
+                    attachments=[annexure_attachment] if annexure_attachment else None,
                     event="salary_annexure_approval",
                     email_type="internal",
                     candidate=candidate

@@ -8,7 +8,13 @@ from django.conf import settings
 from jobs.models import JobApplication
 from bgv.models import CandidateBGV
 # from .zoho_manageengine import ManageEngineClient
-from .notifications import notify_candidate, notify_internal, send_welcome_email
+from .notifications import (
+    notify_candidate,
+    notify_internal,
+    resolve_welcome_office_address,
+    resolve_welcome_work_type,
+    send_welcome_email,
+)
 from .task_generation import create_milestone_tasks, create_task
 from .esign_tasks import generate_esign_documents, send_documents_for_esign, send_esign_reminders
 
@@ -40,6 +46,24 @@ def _has_onboarding_form(application):
         return getattr(application, 'onboarding_form', None) is not None
     except ObjectDoesNotExist:
         return False
+
+
+def _trigger_doj_minus_2_welcome_email(app, log_prefix=""):
+    logger.info(f"{log_prefix}DOJ - 2 for candidate {app.candidate_name}. Welcome Email.")
+    location = resolve_welcome_office_address(app)
+    work_type = resolve_welcome_work_type(app)
+    sent = send_welcome_email(
+        app,
+        work_type=work_type,
+        reporting_time="10:30 AM",
+        office_address=location,
+        hr_contact_details="Team HR (hr@knowcraft.in)",
+        cc=[],
+    )
+    if sent:
+        app.is_doj_minus_2_triggered = True
+        app.save(update_fields=['is_doj_minus_2_triggered'])
+    return sent
 
 
 def remind_call_owners_for_missing_materials(now=None, candidate=None):
@@ -388,29 +412,12 @@ def daily_onboarding_check():
             app.save(update_fields=['is_doj_minus_7_triggered'])
             app.refresh_from_db(fields=['is_doj_minus_2_triggered'])
 
-        # ── DOJ (Day 0) Welcome Email ─────────────────────────
-        if days_until_joining <= 0 and not getattr(app, 'is_doj_minus_2_triggered', False):
-            logger.info(f"DOJ for candidate {app.candidate_name}. Welcome Email.")
-            location = "Gurugram"
-            try:
-                from onboarding.models import ApprovalNote
-                an = ApprovalNote.objects.filter(candidate=app, status='approved').last()
-                if hasattr(app, 'onboarding_form') and app.onboarding_form.center_office_location:
-                    location = app.onboarding_form.center_office_location
-                elif an and an.payload.get('mrf', {}).get('location'):
-                    location = an.payload['mrf']['location']
-                elif app.job and hasattr(app.job, 'mrf') and app.job.mrf.location:
-                    location = app.job.mrf.location
-            except Exception as e:
-                logger.error(f"Failed to fetch location for welcome email: {e}")
-            job_type = getattr(app.job, 'job_type', 'work_from_office') if app.job else 'work_from_office'
-            send_welcome_email(app, work_type=job_type, reporting_time="10:30 AM", office_address=location, hr_contact_details="Team HR (hr@knowcraft.in)", cc=[])
+        # ── DOJ - 2 Days (Welcome Email) ────────────────────────
+        if days_until_joining <= 2 and not getattr(app, 'is_doj_minus_2_triggered', False):
+            _trigger_doj_minus_2_welcome_email(app)
 
             # if app.it_ticket_ref and getattr(app.job, 'job_type', None) != 'work_from_office':
             #     me_client.update_ticket(app.it_ticket_ref, {}, note="DOJ is in 2 days. Finalize VPN/dispatch tasks.")
-            
-            app.is_doj_minus_2_triggered = True
-            app.save(update_fields=['is_doj_minus_2_triggered'])
 
         # ── DOJ 0 — Statutory docs + Handbooks & Policies + Zoho Sign packet ────────────
         if days_until_joining <= 0 and not getattr(app, 'is_doj_0_triggered', False):
@@ -701,30 +708,11 @@ def run_onboarding_check_for_candidate(app):
         app.save(update_fields=['is_doj_minus_7_triggered'])
         app.refresh_from_db(fields=['is_doj_minus_2_triggered'])
 
-    # ── DOJ (Day 0) Welcome Email ─────────────────────────────────────────
-    if days_until_joining <= 0 and not getattr(app, 'is_doj_minus_2_triggered', False):
-        logger.info(f"[ADMIN ACTION] DOJ - 2 for {app.candidate_name}. Welcome email.")
-        
-        location = "Gurugram"
-        try:
-            from onboarding.models import ApprovalNote
-            an = ApprovalNote.objects.filter(candidate=app, status='approved').last()
-            if hasattr(app, 'onboarding_form') and app.onboarding_form.center_office_location:
-                location = app.onboarding_form.center_office_location
-            elif an and an.payload.get('mrf', {}).get('location'):
-                location = an.payload['mrf']['location']
-            elif app.job and hasattr(app.job, 'mrf') and app.job.mrf.location:
-                location = app.job.mrf.location
-        except Exception as e:
-            logger.error(f"Failed to fetch location for welcome email: {e}")
-
-        job_type = getattr(app.job, 'job_type', 'work_from_office') if app.job else 'work_from_office'
-        send_welcome_email(app, work_type=job_type, reporting_time="10:30 AM", office_address=location, hr_contact_details="Team HR (hr@knowcraft.in)", cc=[])
+    # ── DOJ - 2 Days (Welcome Email) ────────────────────────────────────────
+    if days_until_joining <= 2 and not getattr(app, 'is_doj_minus_2_triggered', False):
+        _trigger_doj_minus_2_welcome_email(app, log_prefix="[ADMIN ACTION] ")
         # if app.it_ticket_ref and app.job and app.job.job_type != 'work_from_office':
             # me_client.update_ticket(app.it_ticket_ref, {}, note="DOJ is in 2 days. Finalize VPN/dispatch tasks.")
-            
-        app.is_doj_minus_2_triggered = True
-        app.save(update_fields=['is_doj_minus_2_triggered'])
 
     # ── DOJ 0 — Statutory docs + Handbooks & Policies + e-sign packet ─────────────────────────────
     if days_until_joining <= 0 and not getattr(app, 'is_doj_0_triggered', False):
