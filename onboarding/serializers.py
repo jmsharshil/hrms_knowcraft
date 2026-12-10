@@ -66,87 +66,10 @@ class SalaryComponentSerializer(serializers.ModelSerializer):
         model = SalaryComponent
         exclude = ("annexure",)
 
-def _reconcile_salary_annexure_fields(data, base_instance=None):
-    """
-    Reconcile SalaryAnnexure component & aggregate fields before persistence so
-    `basket_allowances`, `gross_monthly`, `employer_total`, `employee_total`,
-    `ctc_annual`, and `net_monthly` are always mathematically exact.
-    """
-    from decimal import Decimal
-    from types import SimpleNamespace
-    from .utils.pdf_maker import (
-        calculate_salary_annexure_from_ctc,
-        compute_offer_compensation,
-    )
-
-    annexure_numeric_fields = (
-        "basic_da", "basket_allowances", "hra", "medical_allowance",
-        "leave_travel_allowance", "telephone_internet_allowance",
-        "books_periodicals", "uniform_allowance", "driver_salary",
-        "car_maintenance", "meals_allowance", "special_allowance",
-        "children_education_allowance", "conveyance_allowance",
-        "gross_monthly", "employer_pf", "employer_insurance",
-        "employer_variable_component", "employer_gratuity", "employer_esic",
-        "employer_total", "employee_pf", "employee_pt", "employee_esic",
-        "employee_total", "net_monthly", "ctc_annual",
-    )
-
-    merged = {}
-    for f in annexure_numeric_fields:
-        if f in data and data[f] is not None:
-            merged[f] = float(data[f])
-        elif base_instance is not None:
-            merged[f] = float(getattr(base_instance, f, 0) or 0)
-        else:
-            merged[f] = 0.0
-
-    # If only CTC was submitted (no earnings supplied), compute full demo-PDF breakdown
-    has_earnings = merged["basic_da"] > 0 or (
-        sum(merged[k] for k in (
-            "hra", "medical_allowance", "leave_travel_allowance",
-            "telephone_internet_allowance", "books_periodicals",
-            "uniform_allowance", "driver_salary", "car_maintenance",
-            "meals_allowance", "special_allowance",
-            "children_education_allowance", "conveyance_allowance",
-            "basket_allowances",
-        )) > 0
-    )
-    if not has_earnings and merged["gross_monthly"] <= 0 and merged["ctc_annual"] > 0:
-        calc = calculate_salary_annexure_from_ctc(merged["ctc_annual"])
-        for k, v in calc.items():
-            if k in annexure_numeric_fields:
-                data[k] = Decimal(str(round(float(v), 2)))
-        return data
-
-    comp = compute_offer_compensation(SimpleNamespace(**merged))
-    reconciled_map = {
-        "basic_da": comp["basic_m"],
-        "hra": comp["hra_m"],
-        "children_education_allowance": comp["child_edu_m"],
-        "telephone_internet_allowance": comp["tel_m"],
-        "leave_travel_allowance": comp["lta_m"],
-        "meals_allowance": comp["meal_m"],
-        "conveyance_allowance": comp["conveyance_m"],
-        "books_periodicals": comp["books_m"],
-        "special_allowance": comp["special_m"],
-        "basket_allowances": comp["basket_m"],
-        "gross_monthly": comp["gross_m"],
-        "employer_total": comp["emp_total_m"],
-        "employee_total": comp["ee_total_m"],
-        "net_monthly": comp["net_m"],
-        "ctc_annual": comp["ctc_a"],
-    }
-    for k, v in reconciled_map.items():
-        data[k] = Decimal(str(round(float(v), 2)))
-    return data
-
-
 class SalaryAnnexureSerializer(serializers.ModelSerializer):
     candidate_id = serializers.UUIDField(write_only=True)
     annexure_id = serializers.UUIDField(source="id", read_only=True)
     components = SalaryComponentSerializer(many=True, required=False)
-    gross_monthly = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
-    net_monthly = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
 
     class Meta:
         model = SalaryAnnexure
@@ -179,7 +102,6 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 f"Job Application with id '{job_app_id}' doesn't exist."
             )
-        _reconcile_salary_annexure_fields(validated_data)
         annexure, created = SalaryAnnexure.objects.get_or_create(
             job_application=job_app,
             defaults=validated_data
@@ -198,11 +120,10 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
     
     def update(self, instance, validated_data):
 
-        # if instance.status != "draft":
-        #     raise serializers.ValidationError("Only draft annexure can be updated. Use revise after rejection.")
+        if instance.status != "draft":
+            raise serializers.ValidationError("Only draft annexure can be updated. Use revise after rejection.")
         
         components = validated_data.pop("components", None)
-        _reconcile_salary_annexure_fields(validated_data, base_instance=instance)
 
         # update annexure fields
         for attr, value in validated_data.items():
