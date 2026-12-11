@@ -189,23 +189,15 @@ class UpdatestatusAPI(APIView):
                         action="approved",
                         user=auth_user,
                     )
-                offer_dispatch, _, dispatch_err = _dispatch_offer_after_annexure_approval(
-                    application, annexure=annexure
-                )
-                if dispatch_err is not None:
-                    return Response(
-                        {
-                            "success": ok,
-                            "status": application.status,
-                            "annexure_approved": True,
-                            "offer_sent": False,
-                            "offer_dispatch_error": dispatch_err,
-                        }
-                    )
-            payload = {"success": ok, "status": application.status}
-            if offer_dispatch is not None:
-                payload["offer_dispatch"] = offer_dispatch
-                payload["offer_sent"] = True
+                # NOTE: Auto-dispatch of offer letter to Zoho Sign on annexure approval has been STOPPED.
+                # (per "stop auto send to zoho on approval of annexure"). Use GenerateOfferLetterV2API separately.
+                # The call below is COMMENTED (do not remove) to disable automatic Zoho dispatch:
+                # offer_result, existing_offer, error = _dispatch_offer_after_annexure_approval(
+                #     application, annexure=annexure
+                # )
+                # if error:
+                #     logger.warning("Offer dispatch failed after annexure approval: %s", error)
+            payload = {"success": ok, "status": application.status, "annexure_approved": True, "offer_auto_sent": False}
             return Response(payload)
         else:
             return Response({"error": reason}, status=400)
@@ -451,15 +443,18 @@ def evaluate_documents(application):
                     annexure.status = "approved"
                     annexure.save(update_fields=["status"])
                     log_salary_annexure_history(annexure, action="approved", user=None)
-                _, _, dispatch_err = _dispatch_offer_after_annexure_approval(
-                    application, annexure=annexure
+                # NOTE: Auto-dispatch of offer to Zoho stopped on annexure approval.
+                # Offer letter must now be triggered explicitly via GenerateOfferLetterV2API.
+                # The call below is COMMENTED (do not remove) to disable automatic Zoho dispatch:
+                # offer_result, existing_offer, error = _dispatch_offer_after_annexure_approval(
+                #     application, annexure=annexure
+                # )
+                # if error:
+                #     logger.warning("Offer dispatch failed in evaluate_documents: %s", error)
+                logger.info(
+                    "Annexure approved for %s; offer letter dispatch is now manual (no auto-send to Zoho).",
+                    application.id,
                 )
-                if dispatch_err is not None:
-                    logger.warning(
-                        "Failed to auto-dispatch offer letter after joining_docs approval for %s: %s",
-                        application.id,
-                        dispatch_err,
-                    )
             elif reason:
                 logger.warning("Could not transition application %s to approved_annexure: %s", application.id, reason)
     elif application.status == "salary_annexure_review" and getattr(docs,'joining_docs_status') not in  ['approved','pending']:
@@ -1466,32 +1461,19 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 user=request.user
             )
 
-        offer_result, existing_zoho_offer, dispatch_err = _dispatch_offer_after_annexure_approval(
-            app, annexure=annexure
-        )
-        if existing_zoho_offer is not None:
-            return Response(
-                {
-                    "message": "Salary annexure approved; offer letter is already in Zoho Sign",
-                    "result": offer_result,
-                },
-                status=status.HTTP_200_OK
-            )
-
-        if dispatch_err is not None:
-            return Response(
-                {
-                    "error": "Salary annexure was approved, but the offer letter could not be sent to Zoho Sign.",
-                    "detail": dispatch_err,
-                    "annexure_approved": True,
-                },
-                status=status.HTTP_502_BAD_GATEWAY
-            )
-
+        # NOTE: Auto-dispatch of offer letter to Zoho Sign on annexure approval has been stopped.
+        # Use GenerateOfferLetterV2API (or /api/generate-offer-letter-v2/<id>/) as a separate step.
+        # The call below is COMMENTED (do not remove) to disable automatic Zoho dispatch:
+        # offer_result, existing_offer, error = _dispatch_offer_after_annexure_approval(
+        #     app, annexure=annexure
+        # )
+        # if error:
+        #     logger.warning("Offer dispatch failed in SalaryAnnexureViewSet.approve: %s", error)
         return Response(
             {
-                "message": "Salary annexure approved and offer letter sent to Zoho Sign",
-                "result": offer_result,
+                "message": "Salary annexure approved successfully. Offer letter can be generated separately via GenerateOfferLetterV2API.",
+                "annexure_approved": True,
+                "offer_auto_sent": False,
             },
             status=status.HTTP_200_OK
         )
