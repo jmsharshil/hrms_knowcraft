@@ -196,9 +196,9 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         return annexure
     
     def update(self, instance, validated_data):
-        if instance.status not in ("draft", "rejected"):
+        if instance.status not in ("draft", "rejected", "sent"):
             raise serializers.ValidationError(
-                "Only draft or rejected annexure can be updated directly. Use revise for a new version."
+                "Only draft,sent or rejected annexure can be updated directly. Use revise for a new version."
             )
         
         components = validated_data.pop("components", None)
