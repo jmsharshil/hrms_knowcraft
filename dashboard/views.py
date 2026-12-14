@@ -40,7 +40,8 @@ from .utils import (
     calc_offer_analytics,
     calc_recruiter_productivity,
     calc_candidate_experience,
-    calc_joining_tat
+    calc_joining_tat,
+    calc_esign_analytics
 )
 
 from accounts.serializers import UserSerializer
@@ -288,7 +289,8 @@ class DashboardAPIView(APIView):
                     }
                     for item in SalaryAnnexure.objects.filter(job_application__in=apps_qs).values('status').annotate(count=Count('id')).order_by('-count')
                 ]
-            }
+            },
+            "esign_stats": calc_esign_analytics(apps_qs),
         }
 
         assigned_jobs_list = []

@@ -446,14 +446,15 @@ def daily_onboarding_check():
 
             if (app.status == "joined" or is_debug) and not getattr(app, 'is_esign_packet_generated', False):
                 logger.info(f"DOJ 0 for candidate {app.candidate_name}. Generating esign doc records.")
-                generate_esign_documents(app)
+                generate_esign_documents(app, auto_send_statutory=False)
                 # app.is_esign_packet_generated = True
-                # app.save(update_fields=['is_esign_packet_generated'])
+                # if hasattr(app, 'save'):
+                #     app.save(update_fields=['is_esign_packet_generated'])
 
-            # Always attempt sending — catches docs HR uploaded after DOJ 0 fired.
-            # In debug mode we skip the real Zoho API call.
+            # Always attempt sending — catches docs HR uploaded after DOJ 0 fired
+            # and any queued statutory docs. In debug mode we skip real Zoho calls.
             if getattr(app, 'is_esign_packet_generated', False) and not is_debug:
-                send_documents_for_esign(app)
+                send_documents_for_esign(app, auto_send_statutory=False)
 
             app.is_doj_0_triggered = True
             app.save(update_fields=['is_doj_0_triggered'])
@@ -741,13 +742,14 @@ def run_onboarding_check_for_candidate(app):
 
         if (app.status == "joined" or is_debug) and not getattr(app, 'is_esign_packet_generated', False):
             logger.info(f"[ADMIN ACTION] DOJ 0 for {app.candidate_name}. Generating esign doc records.")
-            generate_esign_documents(app)
+            generate_esign_documents(app, auto_send_statutory=False)
             # app.is_esign_packet_generated = True
-            # app.save(update_fields=['is_esign_packet_generated'])
+            # if hasattr(app, 'save'):
+            #     app.save(update_fields=['is_esign_packet_generated'])
             # create_milestone_tasks(app, "DOJ_0_DOCS", joining_date)
 
         if getattr(app, 'is_esign_packet_generated', False) and not is_debug:
-            send_documents_for_esign(app)
+            send_documents_for_esign(app, auto_send_statutory=False)
 
         # Send joining-day manager notification email to candidate
         if not getattr(app, 'is_joining_day_manager_email_sent', False):

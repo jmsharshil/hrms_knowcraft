@@ -9,13 +9,19 @@ from rest_framework.decorators import action
 from django.shortcuts import get_object_or_404
 from django.template import Template, Context
 from django.db.models import Exists, OuterRef, Q
-from .models import JobApplicationDocument,ApprovalNote,SalaryAnnexure,SalaryAnnexureHistory,SalaryComponent,EmailLog, WhatsAppLog, OnboardingTask, OnboardingTaskList, DocumentEsignTask, OfferDocument
+from .models import (
+    JobApplicationDocument, ApprovalNote, SalaryAnnexure, SalaryAnnexureHistory,
+    SalaryComponent, EmailLog, WhatsAppLog, OnboardingTask, OnboardingTaskList,
+    DocumentEsignTask, OfferDocument, OfferLetterHistory,
+)
 from onboarding.utils.engine import automation_engine
 from .utils.sender import send_email,send_text,send_document
 from .serializers import (
     JobApplicationDocumentSerializer,
     SalaryAnnexureSerializer,
     SalaryAnnexureHistorySerializer,
+    OfferDocumentSerializer,
+    OfferLetterHistorySerializer,
     EmailLogSerializer,
     WhatsAppLogSerializer,
     OnboardingTaskListSerializer,
@@ -26,8 +32,13 @@ import logging
 from jobs.models import JobApplication, Job
 from rest_framework.viewsets import ModelViewSet,ReadOnlyModelViewSet
 
-from .utils.annexure_history import log_salary_annexure_history
-from .utils.send_annexure import send_salary_annexure_email
+from .utils.annexure_history import log_salary_annexure_history, log_offer_letter_history
+from .utils.send_annexure import (
+    send_salary_annexure_email,
+    build_candidate_annexure_portal_url,
+    send_candidate_annexure_portal_email,
+    send_hr_annexure_decision_email,
+)
 from accounts.models import User
 from django.conf import settings
 from dateutil import parser
@@ -70,7 +81,278 @@ def _is_active_zoho_offer(existing_offer, annexure=None):
     return True
 
 
-def _dispatch_offer_after_annexure_approval(app, annexure=None):
+def _request_payload(request):
+    """Return parsed dict payload from DRF Request or raw Django WSGIRequest."""
+    data = getattr(request, "data", None)
+    if data is not None:
+        return data
+    try:
+        import json
+
+        raw = getattr(request, "body", b"") or b""
+        if raw:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        pass
+    return getattr(request, "POST", {}) or {}
+
+
+_ANNEXURE_NOTES_SHORTHAND_KEYS = (
+    "custom_annexure_notes",
+    "main_notes",
+    "annexure_notes",
+    "fbp_notes",
+    "extra_notes",
+    "separation_note",
+    "notes",
+)
+
+
+_OFFER_EDITABLE_FIELDS = (
+    "candidate_name",
+    "salutation",
+    "candidate_email",
+    "candidate_address",
+    "offer_date",
+    "joining_date",
+    "designation",
+    "department",
+    "branch_location",
+    "branch_address",
+    "registered_office_address",
+    "variant",
+    "probation_period",
+    "probation_words",
+    "notice_period_probation",
+    "notice_period_confirmation",
+    "reporting_time",
+    "working_hours_text",
+    "joining_bonus",
+    "salary_breakdown",
+    "offered_ctc",
+    "notes",
+    "custom_annexure_notes",
+)
+
+
+def _is_truthy(val):
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def _dispatch_annexure_to_candidate_portal(annexure, acting_user=None):
+    """
+    Generate/rotate secure candidate portal token, store latest Salary Annexure PDF,
+    transition application to salary_annexure_review, and email candidate portal link.
+    """
+    import secrets
+    from .utils.zoho_sign import send_salary_annexure_v2_zoho
+
+    app = annexure.job_application
+    previous_status = annexure.status
+    token = secrets.token_urlsafe(24)
+    annexure.candidate_portal_token = token
+    annexure.candidate_portal_sent_at = timezone.now()
+    annexure.status = "sent"
+    annexure.rejection_reason = ""
+    annexure.updated_at = timezone.now()
+    annexure.save(update_fields=[
+        "candidate_portal_token",
+        "candidate_portal_sent_at",
+        "status",
+        "rejection_reason",
+        "updated_at",
+    ])
+
+    if app.status == "salary_annexure_review":
+        ok, reason = True, None
+    else:
+        ok, reason = automation_engine(app, app.status, "salary_annexure_review")
+
+    if not ok:
+        annexure.status = previous_status
+        annexure.save(update_fields=["status"])
+        return False, reason, None, None
+
+    pdf_result = send_salary_annexure_v2_zoho(app, annexure)
+    portal_url = build_candidate_annexure_portal_url(token)
+    log_salary_annexure_history(
+        annexure,
+        action="sent",
+        user=acting_user,
+        remarks=f"Sent to candidate portal (v{(getattr(annexure, 'revision_count', 0) or 0) + 1})",
+    )
+    send_candidate_annexure_portal_email(annexure, portal_url, requested_by=acting_user)
+    return True, None, portal_url, pdf_result
+
+
+def _extract_offer_fields_payload(raw_data):
+    """Collect all editable Offer Letter fields from nested `offer_fields` or top-level body."""
+    from .utils.pdf_maker import _OFFER_SALARY_COMPONENT_KEYS, normalize_custom_annexure_notes
+
+    if not isinstance(raw_data, dict):
+        return {}
+    merged = {}
+    nested = raw_data.get("offer_fields")
+    if isinstance(nested, dict):
+        merged.update(nested)
+    for key in (*_OFFER_EDITABLE_FIELDS, *_OFFER_SALARY_COMPONENT_KEYS):
+        if key in raw_data:
+            merged[key] = raw_data[key]
+    for alias in ("main_notes", "annexure_notes", "fbp_notes"):
+        if alias in raw_data and raw_data[alias] is not None:
+            cur_notes = dict(merged.get("custom_annexure_notes") or {}) if isinstance(merged.get("custom_annexure_notes"), dict) else {}
+            norm_key = "fbp_notes" if alias == "fbp_notes" else "main_notes"
+            norm_val = normalize_custom_annexure_notes({norm_key: raw_data[alias]}) or {}
+            cur_notes.update(norm_val)
+            merged["custom_annexure_notes"] = cur_notes
+    if "custom_annexure_notes" in merged and merged["custom_annexure_notes"] is not None:
+        merged["custom_annexure_notes"] = normalize_custom_annexure_notes(merged["custom_annexure_notes"])
+    return merged
+
+
+def _build_merged_offer_fields(application, base_offer=None, incoming=None):
+    """Merge default offer fields <- existing offer draft fields <- incoming edits."""
+    from .utils.pdf_maker import build_default_offer_fields
+
+    annexure = getattr(application, "salary_annexure", None)
+    defaults = build_default_offer_fields(application, annexure=annexure)
+    merged = dict(defaults)
+    if base_offer is not None and isinstance(getattr(base_offer, "offer_fields", None), dict):
+        for k, v in base_offer.offer_fields.items():
+            if k == "salary_breakdown" and isinstance(v, dict):
+                merged["salary_breakdown"] = {**(merged.get("salary_breakdown") or {}), **v}
+            else:
+                merged[k] = v
+    if isinstance(incoming, dict):
+        for k, v in incoming.items():
+            if k == "salary_breakdown" and isinstance(v, dict):
+                merged["salary_breakdown"] = {**(merged.get("salary_breakdown") or {}), **v}
+            else:
+                merged[k] = v
+    return merged
+
+
+def _save_new_offer_version(application, incoming_fields=None, user=None, base_offer=None, notes=None, action="created"):
+    """Create and persist a new draft OfferDocument version and log OfferLetterHistory."""
+    from django.core.files.base import ContentFile
+    from django.db.models import Max
+    from django.utils.text import slugify
+    from .utils.pdf_maker import generate_offer_letter_pdf
+
+    latest_ver = (
+        OfferDocument.objects.filter(application=application).aggregate(m=Max("version")).get("m")
+        or 0
+    )
+    next_ver = latest_ver + 1
+    merged_fields = _build_merged_offer_fields(application, base_offer=base_offer, incoming=incoming_fields)
+
+    offer_doc = OfferDocument(
+        application=application,
+        status="draft",
+        version=next_ver,
+        is_latest=True,
+        offer_fields=merged_fields,
+        notes=notes if notes is not None else merged_fields.get("notes"),
+        created_by=user if getattr(user, "is_authenticated", False) else None,
+        updated_by=user if getattr(user, "is_authenticated", False) else None,
+    )
+    try:
+        cand_slug = slugify(merged_fields.get("candidate_name") or application.candidate_name or "candidate") or "candidate"
+        _, pdf_bytes, _ = generate_offer_letter_pdf(
+            application,
+            getattr(application, "salary_annexure", None),
+            extra_data=merged_fields,
+        )
+        offer_doc.signed_file.save(f"{cand_slug}-offer-v{next_ver}.pdf", ContentFile(pdf_bytes), save=False)
+    except Exception as exc:
+        logger.warning("Could not render draft PDF snapshot for offer v%s: %s", next_ver, exc)
+
+    offer_doc.save()
+    OfferDocument.objects.filter(application=application, is_latest=True).exclude(pk=offer_doc.pk).update(is_latest=False)
+    log_offer_letter_history(
+        offer_doc,
+        action=action,
+        user=user if getattr(user, "is_authenticated", False) else None,
+        remarks=f"Offer Letter v{next_ver} saved as draft",
+    )
+    return offer_doc
+
+
+def _extract_annexure_notes_extra_data(params_or_data):
+    """Extract optional annexure note / bonus overrides from request body or query params."""
+    if not params_or_data:
+        return {}
+    extra = {}
+    for key in (*_ANNEXURE_NOTES_SHORTHAND_KEYS, "joining_bonus"):
+        if key not in params_or_data:
+            continue
+        if hasattr(params_or_data, "getlist") and key in ("main_notes", "annexure_notes", "fbp_notes", "extra_notes"):
+            values = params_or_data.getlist(key)
+            val = values[0] if len(values) == 1 else values
+        else:
+            val = params_or_data.get(key)
+        if val is not None:
+            extra[key] = val
+    return extra
+
+
+def _apply_custom_notes_to_annexure(annexure, req_data):
+    """
+    Apply `notes`, `custom_annexure_notes`, or shorthand note lists onto a SalaryAnnexure.
+    Raises ValueError on malformed payload. Returns True if any note field was present/changed.
+    """
+    from .utils.pdf_maker import normalize_custom_annexure_notes
+
+    if not req_data:
+        return False
+
+    changed = False
+    if req_data.get("reset") in (True, "true", "True", "1", 1):
+        annexure.custom_annexure_notes = None
+        annexure.notes = ""
+        return True
+
+    if "notes" in req_data:
+        raw_text = req_data.get("notes")
+        annexure.notes = "" if raw_text is None else str(raw_text)
+        changed = True
+
+    if "custom_annexure_notes" in req_data:
+        annexure.custom_annexure_notes = normalize_custom_annexure_notes(
+            req_data.get("custom_annexure_notes")
+        )
+        changed = True
+
+    shorthand_keys = ("main_notes", "annexure_notes", "main", "fbp_notes", "fbp", "extra_notes", "separation_note")
+    if any(k in req_data for k in shorthand_keys):
+        existing_notes = getattr(annexure, "custom_annexure_notes", None)
+        current = dict(existing_notes) if isinstance(existing_notes, dict) else {}
+        incoming_non_null = {k: req_data[k] for k in shorthand_keys if k in req_data and req_data[k] is not None}
+        if incoming_non_null:
+            merged_patch = normalize_custom_annexure_notes(incoming_non_null) or {}
+            current.update(merged_patch)
+        # Allow explicit None per section to revert just that section back to default
+        if any(k in req_data and req_data[k] is None for k in ("main_notes", "annexure_notes", "main")):
+            current.pop("main_notes", None)
+        if any(k in req_data and req_data[k] is None for k in ("fbp_notes", "fbp")):
+            current.pop("fbp_notes", None)
+        if "extra_notes" in req_data and req_data["extra_notes"] is None:
+            current.pop("extra_notes", None)
+        if "separation_note" in req_data and req_data["separation_note"] is None:
+            current.pop("separation_note", None)
+        annexure.custom_annexure_notes = current or None
+        changed = True
+
+    return changed
+
+
+def _dispatch_offer_after_annexure_approval(app, annexure=None, branch_address=None, reconfirmed_joining_date=None):
     """Ensure an offer letter is sent through Zoho Sign once an annexure is approved."""
     existing_zoho_offer = (
         OfferDocument.objects.filter(
@@ -80,7 +362,8 @@ def _dispatch_offer_after_annexure_approval(app, annexure=None):
         .order_by("-created_at")
         .first()
     )
-    if _is_active_zoho_offer(existing_zoho_offer, annexure=annexure):
+    branch_override = (branch_address or "").strip() or None
+    if not branch_override and _is_active_zoho_offer(existing_zoho_offer, annexure=annexure):
         return (
             {
                 "status": "success",
@@ -93,9 +376,21 @@ def _dispatch_offer_after_annexure_approval(app, annexure=None):
             None,
         )
 
-    from .utils.zoho_sign import ZohoSignDispatchError, send_offer_letter_v2_zoho
+    from .utils.zoho_sign import ZohoSignDispatchError, recall_zoho_offer, send_offer_letter_v2_zoho
+    if branch_override and _is_active_zoho_offer(existing_zoho_offer, annexure=annexure):
+        try:
+            recall_zoho_offer(existing_zoho_offer)
+        except Exception:
+            pass
+
+    dispatch_kwargs = {"zoho_only": True}
+    if branch_override:
+        dispatch_kwargs["branch_address"] = branch_override
+    if reconfirmed_joining_date:
+        dispatch_kwargs["reconfirmed_joining_date"] = reconfirmed_joining_date
+
     try:
-        offer_result = send_offer_letter_v2_zoho(app, zoho_only=True)
+        offer_result = send_offer_letter_v2_zoho(app, **dispatch_kwargs)
         return offer_result, None, None
     except ZohoSignDispatchError as exc:
         logger.exception(
@@ -189,8 +484,14 @@ class UpdatestatusAPI(APIView):
                         action="approved",
                         user=auth_user,
                     )
+                req_data = _request_payload(request)
+                branch_address = req_data.get("branch_address") or req_data.get("office_location")
+                joining_date = req_data.get("joining_date")
                 offer_dispatch, _, dispatch_err = _dispatch_offer_after_annexure_approval(
-                    application, annexure=annexure
+                    application,
+                    annexure=annexure,
+                    branch_address=branch_address,
+                    reconfirmed_joining_date=joining_date,
                 )
                 if dispatch_err is not None:
                     return Response(
@@ -730,7 +1031,10 @@ class SendApprovalNoteAPIView(APIView):
         # Admins and HR managers can see ALL records (including private ones)
         if user.role not in ['admin', 'hr_manager']:
             approval_notes = approval_notes.filter(
+                Q(candidate__job__isnull=True) |
                 Q(candidate__job__is_private=False) |
+                Q(candidate__job__is_private=True, created_by=user) |
+                Q(candidate__job__is_private=True, manager=user) |
                 Q(candidate__job__is_private=True, candidate__job__posted_by=user) |
                 Q(candidate__job__is_private=True, candidate__job__selected_viewers=user) |
                 Q(candidate__job__is_private=True, candidate__job__assigned_to_consultancy=user) |
@@ -1345,6 +1649,10 @@ class SalaryAnnexureViewSet(ModelViewSet):
 
 
     def perform_create(self, serializer):
+        req_data = _request_payload(self.request)
+        save_as_draft = _is_truthy(req_data.get("save_as_draft")) or str(req_data.get("action") or "").strip().lower() == "draft"
+        send_to_candidate = _is_truthy(req_data.get("send_to_candidate")) or str(req_data.get("action") or "").strip().lower() == "send_to_candidate"
+
         annexure = serializer.save(prepared_by=self.request.user)
         log_salary_annexure_history(
             annexure,
@@ -1352,13 +1660,29 @@ class SalaryAnnexureViewSet(ModelViewSet):
             user=self.request.user
         )
 
-        #Send directly after create
+        app = annexure.job_application
+        if save_as_draft:
+            if app.status not in ("salary_annexure_prep", "salary_annexure_review"):
+                automation_engine(app, app.status, "salary_annexure_prep")
+            try:
+                from .utils.zoho_sign import send_salary_annexure_v2_zoho
+                send_salary_annexure_v2_zoho(app, annexure)
+            except Exception as exc:
+                logger.warning("Could not render draft Salary Annexure PDF in perform_create: %s", exc)
+            return
+
+        if send_to_candidate:
+            ok, reason, _url, _res = _dispatch_annexure_to_candidate_portal(annexure, acting_user=self.request.user)
+            if not ok:
+                logger.warning("Could not send annexure to candidate portal in perform_create: %s", reason)
+            return
+
+        # Default create-and-send flow
         annexure.status = "sent"
         annexure.rejection_reason = ""
         annexure.updated_at = timezone.now()
         annexure.save(update_fields=["status", "rejection_reason", "updated_at"])
 
-        app = annexure.job_application
         if app.status == "salary_annexure_review":
             ok, reason = True, None
         else:
@@ -1390,8 +1714,45 @@ class SalaryAnnexureViewSet(ModelViewSet):
             remarks="Annexure updated"
         )
 
+    @action(detail=True, methods=["post"], url_path="send-to-candidate")
+    def send_to_candidate(self, request, pk=None):
+        """
+        POST /api/salary-annexures/{id}/send-to-candidate/
+        Option 1 in the new workflow: generates a secure tokenized portal link, stores
+        latest Salary Annexure PDF, and emails the candidate to Approve or Reject.
+        """
+        annexure = self.get_object()
+        if annexure.status == "approved":
+            return Response(
+                {"error": "Approved annexure is already finalized."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ok, reason, portal_url, pdf_result = _dispatch_annexure_to_candidate_portal(
+            annexure, acting_user=request.user
+        )
+        if not ok:
+            return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "message": "Salary annexure sent to candidate with secure portal link",
+                "annexure_id": str(annexure.id),
+                "status": annexure.status,
+                "version": (getattr(annexure, "revision_count", 0) or 0) + 1,
+                "portal_url": portal_url,
+                "token": annexure.candidate_portal_token,
+                "result": pdf_result,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     @action(detail=True, methods=["post"])
     def send(self, request, pk=None):
+        req_data = _request_payload(request) or request.data
+        if str(req_data.get("target") or "").strip().lower() == "candidate":
+            return self.send_to_candidate(request, pk=pk)
+
         annexure = self.get_object()
 
         if annexure.status in ["rejected", "approved", "sent"]:
@@ -1466,8 +1827,24 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 user=request.user
             )
 
+        req_data = _request_payload(request)
+        if req_data.get("create_offer") is False or req_data.get("auto_send_offer") is False:
+            return Response(
+                {
+                    "message": "Salary annexure approved and kept ready for optional offer creation",
+                    "annexure_id": str(annexure.id),
+                    "status": annexure.status,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        branch_address = req_data.get("branch_address") or req_data.get("office_location")
+        joining_date = req_data.get("joining_date")
         offer_result, existing_zoho_offer, dispatch_err = _dispatch_offer_after_annexure_approval(
-            app, annexure=annexure
+            app,
+            annexure=annexure,
+            branch_address=branch_address,
+            reconfirmed_joining_date=joining_date,
         )
         if existing_zoho_offer is not None:
             return Response(
@@ -1560,28 +1937,57 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Optional: only allow revision after rejection
-        if annexure.status not in ["rejected", "draft"]:
+        # Allow revision from rejected or draft (or sent for re-send after change)
+        if annexure.status not in ["rejected", "draft", "sent"]:
             return Response(
                 {"error": f"Cannot revise annexure in '{annexure.status}' state"},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Update editable fields
+        # Update editable fields (including component breakdown & CTC)
+        from .utils.pdf_maker import (
+            calculate_salary_annexure_from_ctc,
+            reconcile_salary_annexure_instance,
+        )
+
+        component_fields = [
+            "basic_da", "basket_allowances", "hra", "medical_allowance",
+            "leave_travel_allowance", "telephone_internet_allowance",
+            "books_periodicals", "uniform_allowance", "driver_salary",
+            "car_maintenance", "meals_allowance", "special_allowance",
+            "children_education_allowance", "conveyance_allowance",
+            "employer_pf", "employer_insurance", "employer_variable_component",
+            "employer_gratuity", "employer_esic",
+            "employee_pf", "employee_pt", "employee_esic",
+        ]
         editable_fields = [
             "designation",
+            "department",
+            "grade",
+            "pf_mode",
             "effective_from",
             "gross_monthly",
             "ctc_annual",
             "net_monthly",
-            "notes",
+            *component_fields,
         ]
 
+        req_data = _request_payload(request) or getattr(request, "data", None) or {}
         updated = False
         for field in editable_fields:
-            if field in request.data:
-                setattr(annexure, field, request.data[field])
+            if field in req_data:
+                setattr(annexure, field, req_data[field])
                 updated = True
+
+        try:
+            if _apply_custom_notes_to_annexure(annexure, req_data):
+                updated = True
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        offered_ctc = req_data.get("offered_ctc")
+        if offered_ctc is not None:
+            updated = True
 
         if not updated:
             return Response(
@@ -1589,14 +1995,31 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Reset review metadata
+        # If CTC was revised without individual components, recompute the full breakup
+        has_component_override = any(f in req_data for f in component_fields)
+        target_ctc = offered_ctc if offered_ctc is not None else req_data.get("ctc_annual")
+        if target_ctc is not None and not has_component_override:
+            calc = calculate_salary_annexure_from_ctc(
+                target_ctc,
+                grade=getattr(annexure, "grade", None) or "auto",
+                designation=getattr(annexure, "designation", None),
+                department=getattr(annexure, "department", None),
+                pf_mode=getattr(annexure, "pf_mode", None),
+            )
+            for k, v in calc.items():
+                if k != "ctc_monthly" and hasattr(annexure, k):
+                    setattr(annexure, k, v)
+        else:
+            reconcile_salary_annexure_instance(annexure, save=False)
+
+        # Reset review metadata for new version
         annexure.status = "draft"
         annexure.rejection_reason = None
         annexure.reviewed_by = None
         annexure.revision_count += 1
         annexure.prepared_by = request.user
         
-        components_data = request.data.get("components")
+        components_data = req_data.get("components")
 
         if components_data is not None:
             annexure.components.all().delete()  # simple & safe
@@ -1610,43 +2033,159 @@ class SalaryAnnexureViewSet(ModelViewSet):
 
         annexure.save()
 
-        # 🔁 Move workflow back to salary_annexure_prep
+        # Log the revision
+        log_salary_annexure_history(
+            annexure,
+            action="revised",
+            user=request.user,
+            remarks=annexure.notes or f"Annexure v{annexure.revision_count + 1} revised and recalculated"
+        )
+
+        # Keep new version as Draft if explicitly requested
+        save_as_draft = _is_truthy(req_data.get("save_as_draft")) or str(req_data.get("action") or "").strip().lower() == "draft"
+        send_to_candidate = _is_truthy(req_data.get("send_to_candidate")) or str(req_data.get("action") or "").strip().lower() == "send_to_candidate"
         app = annexure.job_application
-        ok,reason = automation_engine(app, app.status, "salary_annexure_prep")
-        if ok:
-            log_salary_annexure_history(
-                annexure,
-                action="revised",
-                user=request.user,
-                remarks=annexure.notes
-            )
-
-            #Send directly after revise
-            annexure.status = "sent"
-            annexure.rejection_reason = ""
-            annexure.save(update_fields=["status", "rejection_reason"])
-
-            app = annexure.job_application
-            ok,reason = automation_engine(app, app.status, "salary_annexure_review")
-            if ok:
-                from .utils.zoho_sign import send_salary_annexure_v2_zoho
-                send_salary_annexure_v2_zoho(app, annexure)
-                log_salary_annexure_history(
-                    annexure,
-                    action="sent",
-                    user=self.request.user
-                )
-                send_salary_annexure_email(annexure, self.request.user)
+        if save_as_draft:
+            automation_engine(app, app.status, "salary_annexure_prep")
             return Response(
                 {
-                    "message": "Salary annexure revised successfully",
-                    "revision_count": annexure.revision_count
+                    "message": f"Salary annexure v{annexure.revision_count + 1} saved as draft",
+                    "annexure_id": str(annexure.id),
+                    "revision_count": annexure.revision_count,
+                    "version": annexure.revision_count + 1,
+                    "status": annexure.status,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        if send_to_candidate:
+            ok, reason, portal_url, pdf_result = _dispatch_annexure_to_candidate_portal(
+                annexure, acting_user=request.user
+            )
+            if ok:
+                return Response(
+                    {
+                        "message": f"Salary annexure v{annexure.revision_count + 1} saved and resent to candidate portal",
+                        "annexure_id": str(annexure.id),
+                        "revision_count": annexure.revision_count,
+                        "version": annexure.revision_count + 1,
+                        "status": annexure.status,
+                        "portal_url": portal_url,
+                        "result": pdf_result,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+            return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Standard move back to salary_annexure_prep then review & resend
+        ok, reason = automation_engine(app, app.status, "salary_annexure_prep")
+        if ok:
+            ok, reason = automation_engine(app, app.status, "salary_annexure_review")
+
+        # --- Resend the updated annexure (recall any previous Zoho version first) ---
+        from .utils.zoho_sign import recall_zoho_annexure, send_salary_annexure_v2_zoho
+        # Recall previous version if it exists (to avoid duplicate documents in Zoho)
+        try:
+            recall_zoho_annexure(annexure)
+        except Exception:
+            pass  # best effort
+
+        annexure.status = "sent"
+        annexure.rejection_reason = ""
+        annexure.updated_at = timezone.now()
+        annexure.save(update_fields=["status", "rejection_reason", "updated_at"])
+
+        if ok:
+            send_salary_annexure_v2_zoho(app, annexure)
+            log_salary_annexure_history(
+                annexure,
+                action="sent",
+                user=request.user,
+                remarks="Resent after revision"
+            )
+            send_salary_annexure_email(annexure, request.user)
+
+            return Response(
+                {
+                    "message": "Salary annexure revised, recalculated, and resent successfully",
+                    "revision_count": annexure.revision_count,
+                    "version": annexure.revision_count + 1,
+                    "status": annexure.status,
                 },
                 status=status.HTTP_200_OK
             )
         else:
-            return Response({"error": reason})
-    
+            return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="default-notes")
+    def default_notes(self, request):
+        """
+        GET /api/salary-annexures/default-notes/
+        Returns the default numbered Notes and FBP Notes templates for Salary Annexure
+        and Offer Letter Annexure C so the UI can pre-fill & customize them.
+        """
+        from .utils.pdf_maker import get_default_annexure_notes
+
+        return Response(get_default_annexure_notes(), status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get", "patch", "post"], url_path="notes")
+    def customize_notes(self, request, pk=None):
+        """
+        GET / PATCH / POST /api/salary-annexures/{id}/notes/
+        Inspect or customize main Annexure Notes, FBP Notes, and extra remarks (`notes`).
+        """
+        from .utils.pdf_maker import get_default_annexure_notes, resolve_annexure_notes
+
+        annexure = self.get_object()
+        if request.method == "GET":
+            return Response(
+                {
+                    "annexure_id": str(annexure.id),
+                    "status": annexure.status,
+                    "notes": annexure.notes or "",
+                    "custom_annexure_notes": annexure.custom_annexure_notes,
+                    "effective_notes": {
+                        "salary_annexure": resolve_annexure_notes(annexure, variant="salary_annexure"),
+                        "offer": resolve_annexure_notes(annexure, variant="offer"),
+                    },
+                    "defaults": get_default_annexure_notes(),
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        payload = _request_payload(request) or request.data
+        try:
+            changed = _apply_custom_notes_to_annexure(annexure, payload)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not changed:
+            return Response(
+                {"error": "Provide notes, custom_annexure_notes, main_notes, fbp_notes, or reset=true."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        annexure.updated_at = timezone.now()
+        annexure.save(update_fields=["notes", "custom_annexure_notes", "updated_at"])
+
+        log_salary_annexure_history(
+            annexure,
+            action="updated",
+            user=request.user,
+            remarks="Annexure notes customized",
+        )
+
+        # Keep stored Salary Annexure PDF synced when already generated/sent/approved
+        if annexure.status in ("sent", "approved"):
+            try:
+                from .utils.zoho_sign import send_salary_annexure_v2_zoho
+                send_salary_annexure_v2_zoho(annexure.job_application, annexure)
+            except Exception as exc:
+                logger.warning("Could not refresh Salary Annexure PDF after note customization: %s", exc)
+
+        serializer = self.get_serializer(annexure)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
 class SalaryAnnexureHistoryViewSet(ReadOnlyModelViewSet):
     serializer_class = SalaryAnnexureHistorySerializer
 
@@ -1986,32 +2525,162 @@ class GenerateSalaryAnnexureV2API(APIView):
             job_application.joining_date = joining_date
             job_application.save(update_fields=["joining_date"])
 
-        if not annexure and offered_ctc:
+        from decimal import Decimal
+        from .utils.pdf_maker import (
+            calculate_salary_annexure_from_ctc,
+            get_annexure_calculation_metadata,
+            reconcile_salary_annexure_instance,
+        )
+
+        recalculate = bool(request.data.get("recalculate", False))
+        explicit_desig = (request.data.get("designation") or "").strip()
+        explicit_dept = (request.data.get("department") or "").strip()
+        explicit_grade = request.data.get("grade")
+        explicit_pf_mode = request.data.get("pf_mode")
+        if offered_ctc and (not annexure or recalculate or annexure.status in ("draft", "rejected")):
             try:
-                ctc_val = float(offered_ctc)
-                monthly_val = ctc_val / 12
-                annexure = SalaryAnnexure.objects.create(
-                    job_application=job_application,
-                    prepared_by=request.user,
-                    designation=job_application.job.designation.name if job_application.job and job_application.job.designation else "Associate",
-                    effective_from=job_application.joining_date or timezone.now().date(),
-                    ctc_annual=ctc_val,
-                    gross_monthly=monthly_val * 0.9,
-                    net_monthly=monthly_val * 0.85,
-                    basic_da=monthly_val * 0.45,
-                    basket_allowances=monthly_val * 0.45,
-                    employer_pf=1800,
-                    employer_total=1800,
-                    employee_pf=1800,
-                    employee_total=1800,
+                job_desig = (
+                    job_application.job.designation.name
+                    if getattr(job_application, "job", None) and getattr(job_application.job, "designation", None)
+                    else (annexure.designation if annexure else "Associate")
                 )
+                desig = explicit_desig or job_desig
+                dept = explicit_dept
+                if not dept:
+                    try:
+                        dept = job_application.job.department.name or ""
+                    except Exception:
+                        dept = ""
+                if not dept:
+                    try:
+                        dept = job_application.job.mrf.department.name or ""
+                    except Exception:
+                        dept = getattr(annexure, "department", "") or ""
+                meta = get_annexure_calculation_metadata(
+                    offered_ctc,
+                    grade=explicit_grade or "auto",
+                    designation=desig,
+                    department=dept,
+                    pf_mode=explicit_pf_mode,
+                )
+                calc = calculate_salary_annexure_from_ctc(
+                    offered_ctc,
+                    grade=meta["grade"] if explicit_grade is not None else None,
+                    designation=desig if (explicit_desig or request.data.get("designation") is not None) else None,
+                    department=dept or None,
+                    pf_mode=explicit_pf_mode,
+                )
+                model_fields = {
+                    "designation": desig,
+                    "department": dept or None,
+                    "grade": meta["grade"],
+                    "pf_mode": meta["pf_mode"],
+                    "effective_from": job_application.joining_date or timezone.now().date(),
+                    "ctc_annual": Decimal(str(calc["ctc_annual"])),
+                    "gross_monthly": Decimal(str(calc["gross_monthly"])),
+                    "net_monthly": Decimal(str(calc["net_monthly"])),
+                    "basic_da": Decimal(str(calc["basic_da"])),
+                    "basket_allowances": Decimal(str(calc["basket_allowances"])),
+                    "hra": Decimal(str(calc["hra"])),
+                    "children_education_allowance": Decimal(str(calc["children_education_allowance"])),
+                    "telephone_internet_allowance": Decimal(str(calc["telephone_internet_allowance"])),
+                    "leave_travel_allowance": Decimal(str(calc["leave_travel_allowance"])),
+                    "meals_allowance": Decimal(str(calc["meals_allowance"])),
+                    "conveyance_allowance": Decimal(str(calc["conveyance_allowance"])),
+                    "books_periodicals": Decimal(str(calc["books_periodicals"])),
+                    "special_allowance": Decimal(str(calc["special_allowance"])),
+                    "medical_allowance": Decimal(str(calc["medical_allowance"])),
+                    "uniform_allowance": Decimal(str(calc["uniform_allowance"])),
+                    "driver_salary": Decimal(str(calc["driver_salary"])),
+                    "car_maintenance": Decimal(str(calc["car_maintenance"])),
+                    "employer_pf": Decimal(str(calc["employer_pf"])),
+                    "employer_esic": Decimal(str(calc["employer_esic"])),
+                    "employer_insurance": Decimal(str(calc["employer_insurance"])),
+                    "employer_variable_component": Decimal(str(calc["employer_variable_component"])),
+                    "employer_gratuity": Decimal(str(calc["employer_gratuity"])),
+                    "employer_total": Decimal(str(calc["employer_total"])),
+                    "employee_pf": Decimal(str(calc["employee_pf"])),
+                    "employee_pt": Decimal(str(calc["employee_pt"])),
+                    "employee_esic": Decimal(str(calc["employee_esic"])),
+                    "employee_total": Decimal(str(calc["employee_total"])),
+                }
+                if annexure is None:
+                    annexure = SalaryAnnexure.objects.create(
+                        job_application=job_application,
+                        prepared_by=request.user,
+                        **model_fields,
+                    )
+                else:
+                    for k, v in model_fields.items():
+                        setattr(annexure, k, v)
+                    annexure.updated_at = timezone.now()
+                    annexure.save()
             except Exception as e:
-                logger.warning("Could not auto-create SalaryAnnexure: %s", e)
+                logger.warning("Could not auto-create/recalculate SalaryAnnexure: %s", e)
+        elif annexure is not None:
+            reconcile_salary_annexure_instance(annexure, save=True)
+
+        if annexure is not None:
+            try:
+                if _apply_custom_notes_to_annexure(annexure, request.data):
+                    annexure.updated_at = timezone.now()
+                    annexure.save(update_fields=["notes", "custom_annexure_notes", "updated_at"])
+            except ValueError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         if not annexure:
             return Response(
                 {"error": "Salary Annexure details not found for candidate. Please save salary details or provide offered_ctc."},
                 status=status.HTTP_400_BAD_REQUEST
+            )
+
+        action_val = str(request.data.get("action") or "").strip().lower()
+        save_as_draft = _is_truthy(request.data.get("save_as_draft")) or action_val == "draft"
+        send_to_candidate = _is_truthy(request.data.get("send_to_candidate")) or action_val == "send_to_candidate"
+
+        if save_as_draft:
+            result = send_salary_annexure_v2_zoho(job_application, annexure)
+            annexure.status = "draft"
+            annexure.updated_at = timezone.now()
+            annexure.save(update_fields=["status", "updated_at"])
+            ok, reason = automation_engine(job_application, job_application.status, "salary_annexure_prep")
+            log_salary_annexure_history(
+                annexure,
+                action="created",
+                user=request.user,
+                remarks="Saved as draft",
+            )
+            return Response(
+                {
+                    "message": "Salary annexure saved as draft",
+                    "annexure_id": str(annexure.id),
+                    "status": annexure.status,
+                    "grade": getattr(annexure, "grade", None),
+                    "department": getattr(annexure, "department", None),
+                    "transition_ok": ok,
+                    "transition_reason": reason if not ok else None,
+                    "result": result,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        if send_to_candidate:
+            ok, reason, portal_url, result = _dispatch_annexure_to_candidate_portal(
+                annexure, acting_user=request.user
+            )
+            if not ok:
+                return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {
+                    "message": "Salary annexure sent to candidate portal successfully",
+                    "annexure_id": str(annexure.id),
+                    "status": annexure.status,
+                    "portal_url": portal_url,
+                    "token": annexure.candidate_portal_token,
+                    "transition_ok": True,
+                    "result": result,
+                },
+                status=status.HTTP_200_OK,
             )
 
         result = send_salary_annexure_v2_zoho(job_application, annexure)
@@ -2047,22 +2716,55 @@ class GenerateSalaryAnnexureV2API(APIView):
 class GenerateOfferLetterV2API(APIView):
     """
     [V2 WORKFLOW] Step 4: Auto-generates Offer Letter from Zoho Template or PDF Maker.
-    Reconfirms Date of Joining, applies probation rules (US Taxation: 6m, other: 3m),
-    itemizes Remuneration Annexure B, and dispatches via Zoho Sign.
+    Supports Option 2 (Direct Create Offer Letter), draft saving, and sending saved OfferDocument versions.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, id):
         job_application = get_object_or_404(JobApplication, id=id)
         joining_date = request.data.get("joining_date") or job_application.joining_date
-        branch_address = request.data.get("branch_address")
+        branch_address = request.data.get("branch_address") or request.data.get("office_location")
+        extra_data = _extract_annexure_notes_extra_data(request.data)
+
+        try:
+            incoming_offer_fields = _extract_offer_fields_payload(request.data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        save_as_draft = _is_truthy(request.data.get("save_as_draft")) or str(request.data.get("action") or "").strip().lower() == "draft"
+        if save_as_draft:
+            offer_doc = _save_new_offer_version(
+                job_application,
+                incoming_fields=incoming_offer_fields,
+                user=request.user,
+                notes=request.data.get("notes"),
+                action="created",
+            )
+            if job_application.status not in ("offer_pending", "offer_sent"):
+                automation_engine(job_application, job_application.status, "offer_pending")
+            return Response(
+                {
+                    "message": f"Offer letter v{offer_doc.version} saved as draft",
+                    "offer_document": OfferDocumentSerializer(offer_doc, context={"request": request}).data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
         from .utils.zoho_sign import send_offer_letter_v2_zoho
 
-        result = send_offer_letter_v2_zoho(
-            job_application,
-            reconfirmed_joining_date=joining_date,
-            branch_address=branch_address,
-        )
+        merged_extra = {**extra_data, **incoming_offer_fields}
+        send_kwargs = {
+            "reconfirmed_joining_date": joining_date,
+            "branch_address": branch_address,
+        }
+        if merged_extra:
+            send_kwargs["extra_data"] = merged_extra
+        offer_doc_id = request.data.get("offer_document_id")
+        if offer_doc_id:
+            offer_doc = get_object_or_404(OfferDocument, id=offer_doc_id, application=job_application)
+            send_kwargs["offer_doc"] = offer_doc
+
+        result = send_offer_letter_v2_zoho(job_application, **send_kwargs)
         return Response(
             {
                 "message": "Offer letter auto-generated and dispatched successfully via V2 workflow",
@@ -2085,7 +2787,11 @@ class PreviewSalaryAnnexureV2PDFAPI(APIView):
         annexure = getattr(job_application, "salary_annexure", None)
         if not annexure:
             return Response({"error": "No salary annexure details found for candidate"}, status=status.HTTP_404_NOT_FOUND)
-        filename, pdf_bytes, mime = generate_salary_annexure_pdf(annexure)
+        extra_data = _extract_annexure_notes_extra_data(request.query_params)
+        if extra_data:
+            filename, pdf_bytes, mime = generate_salary_annexure_pdf(annexure, extra_data=extra_data)
+        else:
+            filename, pdf_bytes, mime = generate_salary_annexure_pdf(annexure)
         response = HttpResponse(pdf_bytes, content_type=mime)
         response["Content-Disposition"] = f'inline; filename="{filename}"'
         return response
@@ -2093,7 +2799,18 @@ class PreviewSalaryAnnexureV2PDFAPI(APIView):
 
 class PreviewOfferLetterV2PDFAPI(APIView):
     """
-    [V2 WORKFLOW] Inline preview/download of the auto-generated Offer Letter PDF (Offer Letter - Archit Jindal.pdf layout).
+    [V2] **Always** returns a personalized PDF using the new Final Offer Letter
+    templates (@Final Offer Letter_US Accounts.docx / @Final Offer Letter_General.docx).
+
+    - US Taxation / Accounts team → 6-month probation
+    - All other departments → 3-month probation
+    - Salutation Mr./Ms. derived from candidate gender (or neutral fallback)
+    - Branch / office address resolved via `resolve_branch_location()`
+    - Full branded letterhead, Annexure A/B/C tables matching Final Offer Letter_*.docx
+    - Guarantees PDF output (application/pdf) so the frontend viewer never
+      shows the old "We can't open this file" error.
+
+    The legacy DOCX path has been completely removed from preview.
     """
     permission_classes = [permissions.AllowAny]
 
@@ -2102,13 +2819,147 @@ class PreviewOfferLetterV2PDFAPI(APIView):
         from .utils.pdf_maker import generate_offer_letter_pdf
         job_application = get_object_or_404(JobApplication, id=id)
         annexure = getattr(job_application, "salary_annexure", None)
+
         branch_address = request.query_params.get("branch_address")
         reconfirmed_joining_date = request.query_params.get("joining_date")
-        filename, pdf_bytes, mime = generate_offer_letter_pdf(
+        extra_data = _extract_annexure_notes_extra_data(request.query_params)
+
+        latest_offer_fields = {}
+        try:
+            offer_id = request.query_params.get("offer_id")
+            if hasattr(job_application, "_meta"):
+                qs = OfferDocument.objects.filter(application=job_application)
+                target_offer = qs.filter(id=offer_id).first() if offer_id else qs.filter(is_latest=True).order_by("-version", "-created_at").first()
+                if target_offer and isinstance(getattr(target_offer, "offer_fields", None), dict):
+                    latest_offer_fields = dict(target_offer.offer_fields)
+        except Exception:
+            latest_offer_fields = {}
+
+        merged_extra = {**latest_offer_fields, **extra_data}
+        # Explicitly call the V2 PDF generator (never falls back to old DOCX)
+        # Force PDF output to prevent "We can't open this file" errors in frontend viewers
+        gen_kwargs = {
+            "reconfirmed_joining_date": reconfirmed_joining_date,
+            "branch_address": branch_address,
+        }
+        if merged_extra:
+            gen_kwargs["extra_data"] = merged_extra
+        filename, content, mime = generate_offer_letter_pdf(
             job_application,
             annexure,
-            reconfirmed_joining_date=reconfirmed_joining_date,
+            **gen_kwargs,
+        )
+
+        # Guarantee PDF content type and .pdf extension (critical for browser viewers)
+        if not filename.lower().endswith('.pdf'):
+            filename = filename.rsplit('.', 1)[0] + '.pdf'
+        if mime != 'application/pdf':
+            mime = 'application/pdf'
+
+        response = HttpResponse(content, content_type=mime)
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+
+def _handle_send_statutory_esign_request(job_application, payload):
+    """Shared validation & direct Zoho Sign statutory dispatch for onboarding views."""
+    from .utils.zoho_sign import (
+        STATUTORY_DIRECT_DOC_TYPES,
+        ZohoSignDispatchError,
+        send_statutory_documents_to_zoho,
+    )
+
+    doc_types = payload.get("doc_types")
+    if doc_types is not None:
+        if not isinstance(doc_types, (list, tuple)):
+            return Response(
+                {"error": "doc_types must be a list of document codes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        invalid = [
+            str(dt) for dt in doc_types
+            if str(dt).strip().upper() not in STATUTORY_DIRECT_DOC_TYPES
+        ]
+        if invalid:
+            return Response(
+                {"error": f"Unsupported statutory doc_types: {', '.join(invalid)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    try:
+        results = send_statutory_documents_to_zoho(
+            candidate=job_application,
+            doc_types=doc_types,
+            include_bond=payload.get("include_bond"),
+            is_quicksend=bool(payload.get("is_quicksend", True)),
+            zoho_only=bool(payload.get("zoho_only", False)),
+            role_overrides=payload.get("role_overrides"),
+            branch_address=payload.get("branch_address"),
+            extra_data=payload.get("extra_data") or None,
+            reconfirmed_joining_date=payload.get("joining_date"),
+            force_resend=bool(payload.get("force_resend", False)),
+            force_regenerate=bool(payload.get("force_regenerate", False)),
+        )
+    except ZohoSignDispatchError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    has_errors = any(r.get("status") == "error" for r in results)
+    http_status = status.HTTP_207_MULTI_STATUS if has_errors else status.HTTP_200_OK
+    return Response(
+        {
+            "message": "Statutory e-sign documents processed successfully via direct Zoho workflow.",
+            "job_application": str(job_application.id),
+            "candidate_name": job_application.candidate_name,
+            "total": len(results),
+            "results": results,
+        },
+        status=http_status,
+    )
+
+
+class SendStatutoryEsignV2API(APIView):
+    """
+    [V2 WORKFLOW] Auto-generate Statutory Document PDFs (SA, NDA, BOND, ISMS_1,
+    ISMS_2, HANDBOOK) directly from code / Statutory Documents/ and dispatch them
+    to Zoho Sign without requiring manual HR PDF uploads.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, id):
+        job_application = get_object_or_404(JobApplication, id=id)
+        return _handle_send_statutory_esign_request(job_application, request.data)
+
+
+class PreviewStatutoryDocumentV2PDFAPI(APIView):
+    """
+    [V2 WORKFLOW] Inline preview/download of any auto-generated Statutory Document
+    PDF (SA, NDA, BOND, ISMS_1, ISMS_2, HANDBOOK).
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, id, doc_type):
+        from django.http import HttpResponse
+        from .utils.pdf_maker import generate_statutory_document_pdf
+        from .utils.zoho_sign import STATUTORY_DIRECT_DOC_TYPES
+
+        code = (doc_type or "").strip().upper()
+        if code not in STATUTORY_DIRECT_DOC_TYPES:
+            return Response(
+                {"error": f"Unsupported statutory doc_type '{doc_type}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        job_application = get_object_or_404(JobApplication, id=id)
+        branch_address = request.query_params.get("branch_address")
+        joining_date = request.query_params.get("joining_date")
+        use_kyc_ocr = request.query_params.get("use_ocr", "").lower() in ("1", "true", "yes")
+        filename, pdf_bytes, mime = generate_statutory_document_pdf(
+            job_application,
+            doc_type=code,
+            reconfirmed_joining_date=joining_date,
             branch_address=branch_address,
+            for_esign=True,
+            use_kyc_ocr=use_kyc_ocr,
         )
         response = HttpResponse(pdf_bytes, content_type=mime)
         response["Content-Disposition"] = f'inline; filename="{filename}"'
@@ -2407,7 +3258,7 @@ class DownloadJobApplicationDocumentsView(APIView):
 
             # 5. Knowcraft Documents: Esign Tasks
             joining_doc_types = {"FORM_2", "NOMINATION_INS", "FORM_F", "KRA", "FORM_11"}
-            sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2"}
+            sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2", "HANDBOOK"}
 
             for esign in DocumentEsignTask.objects.filter(job_application=candidate):
                 target_file = esign.signed_file or esign.source_file
@@ -2631,7 +3482,7 @@ class DownloadAllDocumentsAPIView(APIView):
 
             # ── 5: Knowcraft Documents ──
             joining_doc_types = {"FORM_2", "NOMINATION_INS", "FORM_F", "KRA", "FORM_11"}
-            sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2"}
+            sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2", "HANDBOOK"}
 
             for esign in DocumentEsignTask.objects.filter(job_application=candidate):
                 target_file = esign.signed_file or esign.source_file
@@ -2939,7 +3790,7 @@ class ApplicationDocumentSectionsAPI(APIView):
         # 5a. Joining Documents:
         joining_doc_types = {"FORM_2", "NOMINATION_INS", "FORM_F", "KRA", "FORM_11"}
         # 5b. Service Agreement and ISMS:
-        sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2"}
+        sa_isms_doc_types = {"SA", "NDA", "BOND", "IT_ASSET", "UNDERTAKING", "ISMS_1", "ISMS_2", "HANDBOOK"}
 
         esign_documents = DocumentEsignTask.objects.filter(
             job_application=application
@@ -5368,7 +6219,7 @@ class OnboardingJourneyAPI(APIView):
             },
             {
                 "key": "it_ticket_closed",
-                "label": "Day +90 — IT Ticket Closed",
+                "label": "Day +90 — Onboarding Process Completed",
                 "completed": application.it_ticket_closed,
                 "detail": None,
                 "emails_sent": "None (ME ticket closed automatically)",
@@ -5768,6 +6619,8 @@ class DocumentEsignTaskViewSet(ModelViewSet):
                 continue
 
             try:
+                from onboarding.utils.zoho_sign import mark_manual_esign_upload_meta
+
                 instance, created = DocumentEsignTask.objects.get_or_create(
                     job_application=application,
                     doc_type=doc_type,
@@ -5775,11 +6628,12 @@ class DocumentEsignTaskViewSet(ModelViewSet):
                 instance.reset_signature_state()
                 instance.source_file = file_obj
                 instance.generated_at = tz.now()
+                instance.source_meta = mark_manual_esign_upload_meta(instance.source_meta)
                 instance.save(update_fields=[
                     "source_file", "signed_file", "status", "zoho_request_id",
                     "zoho_document_id", "raw_response", "sent_at", "viewed_at",
                     "signed_at", "completed_at", "reminder_sent_at",
-                    "decline_reason", "generated_at",
+                    "decline_reason", "generated_at", "source_meta",
                 ])
 
                 results.append({
@@ -5849,24 +6703,23 @@ class DocumentEsignTaskViewSet(ModelViewSet):
     @action(detail=True, methods=["post"], url_path="send-to-zoho")
     def send_to_zoho(self, request, *args, **kwargs):
         """
-        POST /api/onboarding/esign-docs/<id>/send-to-zoho/
+        POST /api/esign-docs/<id>/send-to-zoho/
 
-        Sends a single DocumentEsignTask (that is in 'ready' status with a
-        source_file uploaded) to Zoho Sign for the candidate to sign.
-
-        Returns:
-          200  { "message": "...", "doc_type": "...", "zoho_request_id": "..." }
-          400  if no source_file or already sent / not in ready state
+        Sends a single DocumentEsignTask to Zoho Sign:
+          - If a manual source_file was uploaded, uses send_document_to_zoho_sign.
+          - If it is a statutory document (SA, NDA, BOND, ISMS_1, ISMS_2, HANDBOOK)
+            without a manual upload (or auto-generated), generates & dispatches it
+            directly to Zoho Sign with placed signature/date fields.
         """
-        from onboarding.utils.zoho_sign import send_document_to_zoho_sign
+        from onboarding.utils.zoho_sign import (
+            STATUTORY_DIRECT_DOC_TYPES,
+            ZohoSignDispatchError,
+            is_manual_esign_upload,
+            send_document_to_zoho_sign,
+            send_statutory_document_to_zoho,
+        )
 
         instance = self.get_object()
-
-        if not instance.source_file:
-            return Response(
-                {"error": "No source_file uploaded for this document yet."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         if instance.status not in ("ready", "pending"):
             return Response(
@@ -5875,6 +6728,86 @@ class DocumentEsignTaskViewSet(ModelViewSet):
                              "Only 'ready' documents can be sent to Zoho Sign."
                 },
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_manual = is_manual_esign_upload(instance)
+        if is_manual:
+            if instance.status != "ready":
+                return Response(
+                    {
+                        "error": f"Document is already in '{instance.status}' state. "
+                                 "Only 'ready' documents can be sent to Zoho Sign."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            result = send_document_to_zoho_sign(instance)
+            if result:
+                return Response(
+                    {
+                        "message": "Document successfully sent to Zoho Sign.",
+                        "doc_type": instance.doc_type,
+                        "doc_type_display": instance.get_doc_type_display(),
+                        "zoho_request_id": instance.zoho_request_id,
+                        "zoho_document_id": instance.zoho_document_id,
+                        "status": instance.status,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+            return Response(
+                {"error": "Failed to send document to Zoho Sign. Check server logs for details."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        is_statutory = instance.doc_type in STATUTORY_DIRECT_DOC_TYPES
+        is_auto_generated = bool((instance.source_meta or {}).get("auto_generated"))
+        auto_generate_requested = str(request.data.get("auto_generate", "")).strip().lower() in ("1", "true", "yes")
+
+        if not instance.source_file and not (is_statutory and (auto_generate_requested or is_auto_generated)):
+            if instance.status != "ready":
+                return Response(
+                    {
+                        "error": f"Document is already in '{instance.status}' state. "
+                                 "Only 'ready' documents can be sent to Zoho Sign."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response(
+                {"error": "No source_file uploaded for this document yet."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if is_statutory and (not instance.source_file or is_auto_generated):
+            try:
+                res = send_statutory_document_to_zoho(
+                    candidate=instance.job_application,
+                    doc_type=instance.doc_type,
+                    document_task=instance,
+                    is_quicksend=True,
+                    zoho_only=True,
+                    extra_data=request.data.get("extra_data") or None,
+                    branch_address=request.data.get("branch_address"),
+                    reconfirmed_joining_date=request.data.get("joining_date"),
+                    role_overrides=request.data.get("role_overrides"),
+                )
+            except ZohoSignDispatchError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            except Exception:
+                return Response(
+                    {"error": "Failed to send document to Zoho Sign. Check server logs for details."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
+            return Response(
+                {
+                    "message": "Document successfully sent to Zoho Sign.",
+                    "doc_type": instance.doc_type,
+                    "doc_type_display": instance.get_doc_type_display(),
+                    "zoho_request_id": instance.zoho_request_id,
+                    "zoho_document_id": instance.zoho_document_id,
+                    "status": instance.status,
+                    "mode": res.get("mode"),
+                },
+                status=status.HTTP_200_OK,
             )
 
         result = send_document_to_zoho_sign(instance)
@@ -5897,34 +6830,24 @@ class DocumentEsignTaskViewSet(ModelViewSet):
             status=status.HTTP_502_BAD_GATEWAY,
         )
 
-    # ── send all ready docs for a candidate to Zoho Sign ─────────────────
+    # ── send all ready docs (and pending statutory docs) to Zoho Sign ─────
     @action(detail=False, methods=["post"], url_path="send-all-to-zoho")
     def send_all_to_zoho(self, request, *args, **kwargs):
         """
-        POST /api/onboarding/esign-docs/send-all-to-zoho/
+        POST /api/esign-docs/send-all-to-zoho/
         Body: { "job_application": "<uuid>" }
 
-        Finds every DocumentEsignTask with status='ready' for the given
-        job_application and sends each one to Zoho Sign.
-
-        Returns:
-          {
-            "job_application": "<uuid>",
-            "candidate_name": "...",
-            "total": 3,
-            "results": [
-              { "doc_type": "SA",  "status": "sent", "zoho_request_id": "..." },
-              { "doc_type": "NDA", "error": "..." },
-              ...
-            ]
-          }
-
-        HTTP 200 — all sent OK
-        HTTP 207 — partial success
-        HTTP 400 — missing job_application or work_email not set
-        HTTP 404 — job_application not found
+        Sends every manually uploaded DocumentEsignTask in 'ready' state via
+        send_document_to_zoho_sign, plus any pending/ready statutory documents
+        directly via send_statutory_document_to_zoho.
         """
-        from onboarding.utils.zoho_sign import send_document_to_zoho_sign
+        from django.db.models import Q
+        from onboarding.utils.zoho_sign import (
+            STATUTORY_DIRECT_DOC_TYPES,
+            is_manual_esign_upload,
+            send_document_to_zoho_sign,
+            send_statutory_document_to_zoho,
+        )
 
         app_id = request.data.get("job_application")
         if not app_id:
@@ -5950,12 +6873,24 @@ class DocumentEsignTaskViewSet(ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        ready_docs = DocumentEsignTask.objects.filter(
-            job_application=application,
-            status="ready",
-        ).exclude(source_file="")
+        include_auto_statutory = str(
+            request.data.get("include_auto_statutory")
+            if request.data.get("include_auto_statutory") is not None
+            else request.data.get("auto_generate", "")
+        ).strip().lower() in ("1", "true", "yes")
 
-        if not ready_docs.exists():
+        query_filter = Q(status="ready") & ~Q(source_file="")
+        if include_auto_statutory:
+            query_filter = query_filter | Q(
+                doc_type__in=STATUTORY_DIRECT_DOC_TYPES,
+                status__in=["pending", "ready"],
+            )
+
+        target_docs = DocumentEsignTask.objects.filter(
+            job_application=application
+        ).filter(query_filter)
+
+        if not target_docs.exists():
             return Response(
                 {
                     "message": "No documents in 'ready' state found for this candidate. "
@@ -5968,25 +6903,51 @@ class DocumentEsignTaskViewSet(ModelViewSet):
             )
 
         results = []
-        for doc in ready_docs:
+        for doc in target_docs:
             try:
-                result = send_document_to_zoho_sign(doc)
-                if result:
+                is_auto_statutory = (
+                    doc.doc_type in STATUTORY_DIRECT_DOC_TYPES
+                    and not is_manual_esign_upload(doc)
+                    and (
+                        include_auto_statutory
+                        or bool((doc.source_meta or {}).get("auto_generated"))
+                    )
+                )
+                if is_auto_statutory:
+                    res = send_statutory_document_to_zoho(
+                        candidate=application,
+                        doc_type=doc.doc_type,
+                        document_task=doc,
+                        is_quicksend=True,
+                        zoho_only=True,
+                    )
                     results.append({
                         "doc_type": doc.doc_type,
                         "doc_type_display": doc.get_doc_type_display(),
                         "status": doc.status,
                         "zoho_request_id": doc.zoho_request_id,
                         "zoho_document_id": doc.zoho_document_id,
+                        "mode": res.get("mode"),
                         "id": str(doc.id),
                     })
                 else:
-                    results.append({
-                        "doc_type": doc.doc_type,
-                        "doc_type_display": doc.get_doc_type_display(),
-                        "error": "Zoho Sign returned no data — check server logs.",
-                        "id": str(doc.id),
-                    })
+                    result = send_document_to_zoho_sign(doc)
+                    if result:
+                        results.append({
+                            "doc_type": doc.doc_type,
+                            "doc_type_display": doc.get_doc_type_display(),
+                            "status": doc.status,
+                            "zoho_request_id": doc.zoho_request_id,
+                            "zoho_document_id": doc.zoho_document_id,
+                            "id": str(doc.id),
+                        })
+                    else:
+                        results.append({
+                            "doc_type": doc.doc_type,
+                            "doc_type_display": doc.get_doc_type_display(),
+                            "error": "Zoho Sign returned no data — check server logs.",
+                            "id": str(doc.id),
+                        })
             except Exception as exc:
                 results.append({
                     "doc_type": doc.doc_type,
@@ -6007,6 +6968,32 @@ class DocumentEsignTaskViewSet(ModelViewSet):
             status=http_status,
         )
 
+    @action(detail=False, methods=["post"], url_path="send-statutory")
+    def send_statutory(self, request, *args, **kwargs):
+        """
+        POST /api/esign-docs/send-statutory/
+        Body: { "job_application": "<uuid>", "doc_types": [...], ... }
+
+        Generates and sends all (or selected) Statutory Documents directly to Zoho
+        Sign without requiring manual HR PDF uploads.
+        """
+        app_id = request.data.get("job_application")
+        if not app_id:
+            return Response(
+                {"error": "job_application is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            application = JobApplication.objects.get(id=app_id)
+        except (JobApplication.DoesNotExist, Exception):
+            return Response(
+                {"error": f"No JobApplication found with id '{app_id}'."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return _handle_send_statutory_esign_request(application, request.data)
+
 class VerifyD5DocumentAPI(APIView):
     permission_classes = [permissions.AllowAny]
 
@@ -6019,3 +7006,549 @@ class VerifyD5DocumentAPI(APIView):
         application.save(update_fields=['is_d5_verification_completed', 'updated_at'])
         
         return Response({'message': 'Verification completed successfully.'}, status=status.HTTP_200_OK)
+
+
+class CalculateAnnexureFromCTCApi(APIView):
+    """
+    Department-, designation-, and CTC-aware calculator endpoint for the Annexure Form.
+    Auto-resolves Grade (A-E from Structure.xlsx when omitted), Designation bonus %,
+    and Department profile (US Taxation/US Accounts vs General) with no DB write.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        from decimal import Decimal
+        from .utils.pdf_maker import (
+            calculate_salary_annexure_from_ctc,
+            get_annexure_calculation_metadata,
+            get_default_annexure_notes,
+        )
+
+        offered_ctc = request.data.get("offered_ctc") or request.data.get("ctc_annual")
+        if not offered_ctc:
+            return Response(
+                {"error": "offered_ctc (or ctc_annual) is required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            ctc_val = int(Decimal(str(offered_ctc)))
+        except Exception:
+            return Response(
+                {"error": "offered_ctc must be a valid number"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_grade = request.data.get("grade")
+        designation = request.data.get("designation")
+        department = request.data.get("department")
+        pf_mode = request.data.get("pf_mode")
+        include_pf = request.data.get("include_pf", True)
+        include_pt = request.data.get("include_pt", True)
+
+        meta = get_annexure_calculation_metadata(
+            ctc_val,
+            grade=raw_grade or "auto",
+            designation=designation,
+            department=department,
+            pf_mode=pf_mode,
+            include_pf=bool(include_pf),
+        )
+        breakdown = calculate_salary_annexure_from_ctc(
+            ctc_val,
+            grade=meta["grade"],
+            designation=designation,
+            department=department,
+            pf_mode=meta["pf_mode"],
+            include_pf=bool(include_pf),
+            include_pt=bool(include_pt),
+        )
+
+        # Add a few human-readable labels for the frontend form
+        readable = {
+            "ctc_annual": f"₹{breakdown['ctc_annual']:,}",
+            "ctc_monthly": f"₹{breakdown['ctc_monthly']:,}",
+            "gross_monthly": f"₹{breakdown['gross_monthly']:,}",
+            "net_monthly": f"₹{breakdown['net_monthly']:,}",
+            "basic_da": f"₹{breakdown['basic_da']:,}",
+            "hra": f"₹{breakdown.get('hra', 0):,}",
+            "special_allowance": f"₹{breakdown.get('special_allowance', 0):,}",
+            "employer_pf": f"₹{breakdown.get('employer_pf', 0):,}",
+            "employee_pf": f"₹{breakdown.get('employee_pf', 0):,}",
+        }
+
+        return Response(
+            {
+                "success": True,
+                "offered_ctc": ctc_val,
+                "grade": meta["grade"],
+                "designation": designation,
+                "department": meta["department"],
+                "variant": meta["variant"],
+                "probation_period": meta["probation_period"],
+                "bonus_rate": meta["bonus_rate"],
+                "pf_mode": meta["pf_mode"],
+                "breakdown": breakdown,
+                "readable": readable,
+                "default_notes": get_default_annexure_notes(),
+                "message": "Annexure calculated from CTC, designation, and department using Structure.xlsx & department rules",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+# ======================================================================
+# [NEW WORKFLOW] Candidate Annexure Portal & Versioned Offer Letter Drafts
+# ======================================================================
+
+
+class CandidateAnnexurePortalAPI(APIView):
+    """
+    GET /api/onboarding/candidate-annexure/<token>/
+    Tokenized public view allowing a candidate to inspect their Salary Annexure
+    and customizable notes on a separate portal page before approving or rejecting.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, token):
+        from .utils.pdf_maker import compute_offer_compensation, resolve_annexure_notes
+
+        annexure = get_object_or_404(
+            SalaryAnnexure.objects.select_related(
+                "job_application",
+                "job_application__job",
+                "job_application__job__department",
+                "job_application__job__designation",
+            ),
+            candidate_portal_token=token,
+        )
+        candidate = annexure.job_application
+        comp = compute_offer_compensation(annexure)
+        notes_data = resolve_annexure_notes(annexure, variant="salary_annexure")
+        department = getattr(annexure, "department", None) or ""
+        if not department:
+            try:
+                department = candidate.job.department.name or ""
+            except Exception:
+                department = ""
+
+        from django.urls import reverse
+
+        return Response(
+            {
+                "annexure_id": str(annexure.id),
+                "candidate_id": str(candidate.id),
+                "candidate_name": candidate.candidate_name,
+                "candidate_email": candidate.candidate_email,
+                "designation": annexure.designation,
+                "department": department,
+                "grade": getattr(annexure, "grade", None),
+                "effective_from": str(annexure.effective_from),
+                "status": annexure.status,
+                "version": (getattr(annexure, "revision_count", 0) or 0) + 1,
+                "can_respond": annexure.status == "sent",
+                "rejection_reason": annexure.rejection_reason or "",
+                "sent_at": annexure.candidate_portal_sent_at,
+                "responded_at": annexure.candidate_responded_at,
+                "ctc_annual": int(round(comp["ctc_a"])),
+                "ctc_monthly": int(round(comp["ctc_m"])),
+                "gross_monthly": int(round(comp["gross_m"])),
+                "net_monthly": int(round(comp["net_m"])),
+                "breakup": {k: int(round(v)) if isinstance(v, (int, float)) else v for k, v in comp.items()},
+                "notes": annexure.notes or "",
+                "custom_annexure_notes": annexure.custom_annexure_notes,
+                "effective_notes": notes_data,
+                "pdf_url": request.build_absolute_uri(
+                    reverse("candidate-annexure-portal-pdf", kwargs={"token": token})
+                ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CandidateAnnexurePortalPDFAPI(APIView):
+    """
+    GET /api/onboarding/candidate-annexure/<token>/pdf/
+    Inline PDF stream of the candidate's Salary Annexure on the review portal.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, token):
+        from django.http import HttpResponse
+        from .utils.pdf_maker import generate_salary_annexure_pdf
+
+        annexure = get_object_or_404(SalaryAnnexure, candidate_portal_token=token)
+        filename, pdf_bytes, mime = generate_salary_annexure_pdf(annexure)
+        response = HttpResponse(pdf_bytes, content_type=mime)
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+
+class CandidateAnnexureDecisionAPI(APIView):
+    """
+    POST /api/onboarding/candidate-annexure/<token>/decision/
+    Candidate Approves or Rejects (mandatory reason) the Salary Annexure from the portal.
+    Notifies HR immediately; if Approved, lets HR keep approved annexure or create Offer Letter.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request, token):
+        annexure = get_object_or_404(SalaryAnnexure, candidate_portal_token=token)
+        if annexure.status != "sent":
+            return Response(
+                {"error": f"Annexure is currently '{annexure.status}' and awaiting HR action."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        decision = str(request.data.get("decision") or request.data.get("action") or "").strip().lower()
+        if decision in ("approved", "approve", "accept"):
+            normalized_decision = "approve"
+        elif decision in ("rejected", "reject", "decline"):
+            normalized_decision = "reject"
+        else:
+            return Response(
+                {"error": "decision must be 'approve' or 'reject'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reason = str(request.data.get("reason") or request.data.get("rejection_reason") or "").strip()
+        if normalized_decision == "reject" and not reason:
+            return Response(
+                {"error": "Rejection reason is mandatory when rejecting the Salary Annexure."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        app = annexure.job_application
+        now_ts = timezone.now()
+        annexure.candidate_responded_at = now_ts
+        annexure.updated_at = now_ts
+
+        if normalized_decision == "reject":
+            annexure.status = "rejected"
+            annexure.rejection_reason = reason
+            annexure.save(update_fields=["status", "rejection_reason", "candidate_responded_at", "updated_at"])
+            automation_engine(app, app.status, "rejected_annexure")
+            log_salary_annexure_history(
+                annexure,
+                action="rejected",
+                user=None,
+                remarks=f"Candidate rejected via portal: {reason}",
+            )
+            send_hr_annexure_decision_email(annexure, "reject", reason=reason)
+            return Response(
+                {
+                    "message": "Salary annexure rejected and HR notified for revision.",
+                    "status": annexure.status,
+                    "rejection_reason": annexure.rejection_reason,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        annexure.status = "approved"
+        annexure.rejection_reason = ""
+        annexure.save(update_fields=["status", "rejection_reason", "candidate_responded_at", "updated_at"])
+        automation_engine(app, app.status, "approved_annexure")
+        log_salary_annexure_history(
+            annexure,
+            action="approved",
+            user=None,
+            remarks="Candidate approved via portal",
+        )
+        send_hr_annexure_decision_email(annexure, "approve")
+        return Response(
+            {
+                "message": "Salary annexure approved. HR can keep approved annexure or proceed to create Offer Letter.",
+                "status": annexure.status,
+                "next_actions": ["keep_approved_annexure", "create_offer_letter"],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OfferLetterDraftAPI(APIView):
+    """
+    GET / POST /api/onboarding/application/<id>/offer-letter/draft/
+    - GET: returns populated editable Offer Letter fields (all template fields) and existing versions.
+    - POST: Direct Create Offer Letter / Generate Offer Letter Draft (supports Option 2 bypassing
+            candidate annexure approval, Keep as Draft, or Send immediately via Zoho Sign).
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, id):
+        application = get_object_or_404(JobApplication, id=id)
+        latest_offer = (
+            OfferDocument.objects.filter(application=application)
+            .order_by("-is_latest", "-version", "-created_at")
+            .first()
+        )
+        effective_fields = _build_merged_offer_fields(application, base_offer=latest_offer)
+        versions = OfferDocument.objects.filter(application=application).order_by("-version", "-created_at")
+        return Response(
+            {
+                "application_id": str(application.id),
+                "candidate_name": application.candidate_name,
+                "application_status": application.status,
+                "latest_offer": OfferDocumentSerializer(latest_offer, context={"request": request}).data if latest_offer else None,
+                "offer_fields": effective_fields,
+                "versions": OfferDocumentSerializer(versions, many=True, context={"request": request}).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request, id):
+        application = get_object_or_404(JobApplication, id=id)
+        try:
+            incoming_fields = _extract_offer_fields_payload(request.data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        latest_offer = (
+            OfferDocument.objects.filter(application=application)
+            .order_by("-is_latest", "-version", "-created_at")
+            .first()
+        )
+        offer_doc = _save_new_offer_version(
+            application,
+            incoming_fields=incoming_fields,
+            user=request.user,
+            base_offer=latest_offer,
+            notes=request.data.get("notes"),
+            action="created",
+        )
+        if application.status not in ("offer_pending", "offer_sent"):
+            automation_engine(application, application.status, "offer_pending")
+
+        send_now = _is_truthy(request.data.get("send_now")) or str(request.data.get("action") or "").strip().lower() == "send"
+        if not send_now:
+            return Response(
+                {
+                    "message": f"Offer letter v{offer_doc.version} saved as draft",
+                    "offer_document": OfferDocumentSerializer(offer_doc, context={"request": request}).data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+        from .utils.zoho_sign import recall_zoho_offer, send_offer_letter_v2_zoho
+
+        had_sent_before = False
+        for old_offer in OfferDocument.objects.filter(application=application, zoho_document_id__isnull=False).exclude(pk=offer_doc.pk):
+            if (old_offer.status or "").lower() in ("sent", "viewed"):
+                had_sent_before = True
+                try:
+                    recall_zoho_offer(old_offer)
+                    old_offer.status = "cancelled"
+                    old_offer.save(update_fields=["status", "updated_at"])
+                except Exception:
+                    pass
+
+        result = send_offer_letter_v2_zoho(
+            application,
+            offer_doc=offer_doc,
+            reconfirmed_joining_date=(offer_doc.offer_fields or {}).get("joining_date"),
+            branch_address=(offer_doc.offer_fields or {}).get("branch_address"),
+            extra_data=offer_doc.offer_fields or None,
+        )
+        offer_doc.refresh_from_db()
+        log_offer_letter_history(
+            offer_doc,
+            action="resent" if had_sent_before else "sent",
+            user=request.user,
+            remarks=f"Offer Letter v{offer_doc.version} dispatched to candidate",
+        )
+        return Response(
+            {
+                "message": f"Offer letter v{offer_doc.version} sent to candidate",
+                "offer_document": OfferDocumentSerializer(offer_doc, context={"request": request}).data,
+                "result": result,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OfferDocumentViewSet(ModelViewSet):
+    """
+    CRUD + versioning + preview + Zoho Sign send/resend for Offer Letter drafts:
+      - GET /api/onboarding/offer-letters/?candidate_id=<uuid>
+      - PATCH /api/onboarding/offer-letters/{id}/ (edit all fields or save new version)
+      - POST /api/onboarding/offer-letters/{id}/save-version/ (save new draft version)
+      - GET /api/onboarding/offer-letters/{id}/preview/ (preview exact version PDF)
+      - POST /api/onboarding/offer-letters/{id}/send/ (send or recall prior & resend latest)
+    """
+    queryset = OfferDocument.objects.select_related("application").prefetch_related("history")
+    serializer_class = OfferDocumentSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = super().get_queryset()
+        if getattr(user, "role", None) not in ("admin", "hr_manager"):
+            qs = qs.filter(
+                Q(application__job__is_private=False) |
+                Q(application__job__is_private=True, application__job__posted_by=user) |
+                Q(application__job__is_private=True, application__job__selected_viewers=user) |
+                Q(application__job__is_private=True, application__job__assigned_to_consultancy=user) |
+                Q(application__job__is_private=True, application__job__assigned_to_internal_hr=user) |
+                Q(application__job__is_private=True, application__job__assigned_internal_hrs=user) |
+                Q(application__job__is_private=True, application__job__assigned_consultancies=user)
+            )
+        candidate_id = self.request.query_params.get("candidate_id")
+        if candidate_id:
+            qs = qs.filter(application_id=candidate_id)
+        return qs.order_by("-is_latest", "-version", "-created_at")
+
+    def partial_update(self, request, *args, **kwargs):
+        offer_doc = self.get_object()
+        req_data = _request_payload(request) or getattr(request, "data", None) or {}
+        try:
+            incoming_fields = _extract_offer_fields_payload(req_data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        create_new = _is_truthy(req_data.get("save_new_version")) or _is_truthy(req_data.get("create_new_version")) or offer_doc.status != "draft"
+        if create_new:
+            new_doc = _save_new_offer_version(
+                offer_doc.application,
+                incoming_fields=incoming_fields,
+                user=request.user,
+                base_offer=offer_doc,
+                notes=req_data.get("notes"),
+                action="new_version",
+            )
+            return Response(self.get_serializer(new_doc).data, status=status.HTTP_200_OK)
+
+        merged_fields = _build_merged_offer_fields(offer_doc.application, base_offer=offer_doc, incoming=incoming_fields)
+        offer_doc.offer_fields = merged_fields
+        if "notes" in req_data:
+            offer_doc.notes = req_data.get("notes")
+        offer_doc.updated_by = request.user
+        offer_doc.updated_at = timezone.now()
+        try:
+            from django.core.files.base import ContentFile
+            from django.utils.text import slugify
+            from .utils.pdf_maker import generate_offer_letter_pdf
+
+            cand_slug = slugify(merged_fields.get("candidate_name") or offer_doc.application.candidate_name or "candidate") or "candidate"
+            _, pdf_bytes, _ = generate_offer_letter_pdf(
+                offer_doc.application,
+                getattr(offer_doc.application, "salary_annexure", None),
+                extra_data=merged_fields,
+            )
+            offer_doc.signed_file.save(f"{cand_slug}-offer-v{offer_doc.version}.pdf", ContentFile(pdf_bytes), save=False)
+        except Exception as exc:
+            logger.warning("Could not refresh Offer draft PDF on update: %s", exc)
+        offer_doc.save()
+        log_offer_letter_history(
+            offer_doc,
+            action="updated",
+            user=request.user,
+            remarks=f"Offer Letter draft v{offer_doc.version} updated",
+        )
+        return Response(self.get_serializer(offer_doc).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="save-version")
+    def save_version(self, request, pk=None):
+        """POST /api/offer-letters/{id}/save-version/ -> Save HR edits as a new draft version."""
+        offer_doc = self.get_object()
+        req_data = _request_payload(request) or getattr(request, "data", None) or {}
+        try:
+            incoming_fields = _extract_offer_fields_payload(req_data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        new_doc = _save_new_offer_version(
+            offer_doc.application,
+            incoming_fields=incoming_fields,
+            user=request.user,
+            base_offer=offer_doc,
+            notes=req_data.get("notes"),
+            action="new_version",
+        )
+        return Response(
+            {
+                "message": f"Saved Offer Letter draft v{new_doc.version}",
+                "offer_document": self.get_serializer(new_doc).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["get"], url_path="preview")
+    def preview(self, request, pk=None):
+        """GET /api/onboarding/offer-letters/{id}/preview/ -> Inline Offer Letter PDF for this version."""
+        from django.http import HttpResponse
+        from .utils.pdf_maker import generate_offer_letter_pdf
+
+        offer_doc = self.get_object()
+        query_extra = _extract_annexure_notes_extra_data(request.query_params)
+        merged_fields = {**(offer_doc.offer_fields or {}), **query_extra}
+        filename, pdf_bytes, mime = generate_offer_letter_pdf(
+            offer_doc.application,
+            getattr(offer_doc.application, "salary_annexure", None),
+            extra_data=merged_fields or None,
+        )
+        response = HttpResponse(pdf_bytes, content_type=mime)
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        return response
+
+    @action(detail=True, methods=["post"], url_path="send")
+    def send_offer(self, request, pk=None):
+        """
+        POST /api/offer-letters/{id}/send/
+        Send this Offer Letter version to candidate via Zoho Sign (recalling any prior sent Zoho offer).
+        """
+        from .utils.zoho_sign import recall_zoho_offer, send_offer_letter_v2_zoho
+
+        offer_doc = self.get_object()
+        app = offer_doc.application
+        req_data = _request_payload(request) or getattr(request, "data", None) or {}
+        try:
+            incoming_fields = _extract_offer_fields_payload(req_data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if incoming_fields:
+            offer_doc.offer_fields = _build_merged_offer_fields(app, base_offer=offer_doc, incoming=incoming_fields)
+            offer_doc.updated_by = request.user
+            offer_doc.updated_at = timezone.now()
+            offer_doc.save(update_fields=["offer_fields", "updated_by", "updated_at"])
+
+        had_sent_before = False
+        for old_offer in OfferDocument.objects.filter(application=app, zoho_document_id__isnull=False).exclude(pk=offer_doc.pk):
+            if (old_offer.status or "").lower() in ("sent", "viewed"):
+                had_sent_before = True
+                try:
+                    recall_zoho_offer(old_offer)
+                    old_offer.status = "cancelled"
+                    old_offer.save(update_fields=["status", "updated_at"])
+                    log_offer_letter_history(
+                        old_offer,
+                        action="recalled",
+                        user=request.user,
+                        remarks=f"Recalled before sending Offer Letter v{offer_doc.version}",
+                    )
+                except Exception:
+                    pass
+
+        merged_fields = offer_doc.offer_fields or {}
+        zoho_only = _is_truthy(req_data.get("zoho_only"))
+        result = send_offer_letter_v2_zoho(
+            app,
+            offer_doc=offer_doc,
+            reconfirmed_joining_date=req_data.get("joining_date") or merged_fields.get("joining_date"),
+            branch_address=req_data.get("branch_address") or merged_fields.get("branch_address"),
+            zoho_only=zoho_only,
+            extra_data=merged_fields or None,
+        )
+        offer_doc.refresh_from_db()
+        log_offer_letter_history(
+            offer_doc,
+            action="resent" if had_sent_before else "sent",
+            user=request.user,
+            remarks=f"Offer Letter v{offer_doc.version} dispatched to candidate",
+        )
+        return Response(
+            {
+                "message": f"Offer Letter v{offer_doc.version} dispatched to candidate",
+                "offer_document": self.get_serializer(offer_doc).data,
+                "result": result,
+            },
+            status=status.HTTP_200_OK,
+        )

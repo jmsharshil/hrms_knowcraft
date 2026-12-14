@@ -8,6 +8,7 @@ from django.utils import timezone
 from onboarding.models import OfferDocument
 
 ZOHO_SIGN_URL = "https://sign.zoho.in/api/v1"
+_ZOHO_TOKEN_CACHE = {}
 
 
 class ZohoSignDispatchError(RuntimeError):
@@ -15,6 +16,18 @@ class ZohoSignDispatchError(RuntimeError):
 
 
 def get_access_token():
+    import time
+
+    cache_key = (
+        getattr(settings, "ZOHO_REFRESH_TOKEN", None),
+        getattr(settings, "ZOHO_CLIENT_ID", None),
+        getattr(settings, "ZOHO_CLIENT_SECRET", None),
+    )
+    cached = _ZOHO_TOKEN_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached and cached[1] > now:
+        return cached[0]
+
     url = "https://accounts.zoho.in/oauth/v2/token"
     data = {
         "refresh_token": settings.ZOHO_REFRESH_TOKEN,
@@ -22,13 +35,6 @@ def get_access_token():
         "client_secret": settings.ZOHO_CLIENT_SECRET,
         "grant_type": "refresh_token"
     }
-#     data = {
-#     "grant_type": "authorization_code",
-#     "client_id": settings.ZOHO_CLIENT_ID,
-#     "client_secret": settings.ZOHO_CLIENT_SECRET,
-#     "redirect_uri": "https://www.zoho.com",  # placeholder
-#     "code": '1000.c6fb572ad5be1c5de94c7a245d9821af.e0d08e96d048f15c55ef347820714964'
-# }
     resp = requests.post(url, data=data)
     try:
         data = resp.json()
@@ -38,6 +44,8 @@ def get_access_token():
     if "access_token" not in data:
         raise Exception("Zoho OAuth Error: " + str(data))
 
+    ttl = max(60, int(data.get("expires_in", 3600) or 3600) - 300)
+    _ZOHO_TOKEN_CACHE[cache_key] = (data["access_token"], now + ttl)
     return data["access_token"]
 
 
@@ -406,6 +414,23 @@ def _format_num_v2(val):
     except (ValueError, TypeError):
         return str(val)
 
+def _format_annexure_notes_summary(annexure, variant="offer", extra_data=None):
+    """Build custom notes text for Zoho prefill while returning '' when uncustomized."""
+    from .pdf_maker import resolve_annexure_notes
+
+    resolved = resolve_annexure_notes(annexure=annexure, variant=variant, extra_data=extra_data)
+    if not resolved.get("is_customized"):
+        return ""
+    lines = []
+    if resolved.get("has_custom_main"):
+        lines.extend(resolved.get("main_notes") or [])
+    if resolved.get("extra_notes"):
+        lines.extend(resolved.get("extra_notes") or [])
+    if resolved.get("has_custom_fbp"):
+        lines.extend(resolved.get("fbp_notes") or [])
+    return "\n".join(line for line in lines if line)
+
+
 def build_salary_annexure_v2_prefill(candidate, annexure=None):
     """
     [V2 WORKFLOW] Builds prefill field dictionary for Zoho Sign Salary Annexure template matching ANNEXURE.pdf.
@@ -423,69 +448,35 @@ def build_salary_annexure_v2_prefill(candidate, annexure=None):
     except Exception:
         pass
 
+    from .pdf_maker import compute_offer_compensation
+
     effective_from = str(getattr(annexure, "effective_from", None) or candidate.joining_date or timezone.now().date())
 
-    basic_m = float(annexure.basic_da or 0) if annexure else 0
-    basic_a = basic_m * 12
+    comp = compute_offer_compensation(annexure)
+    basic_m, basic_a = comp["basic_m"], comp["basic_a"]
+    fbp_m, fbp_a = comp["total_fbp_m"], comp["total_fbp_a"]
+    gross_fixed_m, gross_fixed_a = comp["gross_m"], comp["gross_a"]
 
-    fbp_m = float(annexure.basket_allowances or 0) if annexure else 0
-    fbp_a = fbp_m * 12
+    emp_pf_m, emp_pf_a = comp["emp_pf_m"], comp["emp_pf_a"]
+    emp_esic_m, emp_esic_a = comp["emp_esic_m"], comp["emp_esic_a"]
+    stat_total_m, stat_total_a = comp["stat_b_m"], comp["stat_b_a"]
+    total_fixed_m, total_fixed_a = comp["total_fixed_m"], comp["total_fixed_a"]
 
-    gross_fixed_m = float(annexure.gross_monthly or (basic_m + fbp_m)) if annexure else 0
-    gross_fixed_a = gross_fixed_m * 12
+    ins_m, ins_a = comp["emp_ins_m"], comp["emp_ins_a"]
+    var_m, var_a = comp["emp_var_m"], comp["emp_var_a"]
+    grat_m, grat_a = comp["emp_grat_m"], comp["emp_grat_a"]
+    var_total_m, var_total_a = comp["var_d_m"], comp["var_d_a"]
 
-    emp_pf_m = float(annexure.employer_pf or 0) if annexure else 0
-    emp_pf_a = emp_pf_m * 12
+    ctc_m, ctc_a = comp["ctc_m"], comp["ctc_a"]
 
-    emp_esic_m = float(annexure.employer_esic or 0) if annexure else 0
-    emp_esic_a = emp_esic_m * 12
-
-    stat_total_m = emp_pf_m + emp_esic_m
-    stat_total_a = stat_total_m * 12
-
-    total_fixed_m = gross_fixed_m + stat_total_m
-    total_fixed_a = total_fixed_m * 12
-
-    ins_m = float(annexure.employer_insurance or 0) if annexure else 0
-    ins_a = ins_m * 12
-
-    var_m = float(annexure.employer_variable_component or 0) if annexure else 0
-    var_a = var_m * 12
-
-    grat_m = float(annexure.employer_gratuity or 0) if annexure else 0
-    grat_a = grat_m * 12
-
-    var_total_m = ins_m + var_m + grat_m
-    var_total_a = var_total_m * 12
-
-    ctc_a = float(annexure.ctc_annual or (total_fixed_a + var_total_a)) if annexure else 0
-    ctc_m = ctc_a / 12 if ctc_a else 0
-
-    hra_m = float(annexure.hra or 0) if annexure else 0
-    hra_a = hra_m * 12
-
-    child_edu_m = float(annexure.children_education_allowance or 0) if annexure else 0
-    child_edu_a = child_edu_m * 12
-
-    internet_m = float(annexure.telephone_internet_allowance or 0) if annexure else 0
-    internet_a = internet_m * 12
-
-    lta_m = float(annexure.leave_travel_allowance or 0) if annexure else 0
-    lta_a = lta_m * 12
-
-    meal_m = float(annexure.meals_allowance or 0) if annexure else 0
-    meal_a = meal_m * 12
-
-    conveyance_m = float(annexure.conveyance_allowance or 0) if annexure else 0
-    conveyance_a = conveyance_m * 12
-
-    self_edu_m = float(annexure.books_periodicals or annexure.special_allowance or 0) if annexure else 0
-    self_edu_a = self_edu_m * 12
-
-    total_fbp_m = hra_m + child_edu_m + internet_m + lta_m + meal_m + conveyance_m + self_edu_m
-    if total_fbp_m == 0:
-        total_fbp_m = fbp_m
-    total_fbp_a = total_fbp_m * 12
+    hra_m, hra_a = comp["hra_m"], comp["hra_a"]
+    child_edu_m, child_edu_a = comp["child_edu_m"], comp["child_edu_a"]
+    internet_m, internet_a = comp["tel_m"], comp["tel_a"]
+    lta_m, lta_a = comp["lta_m"], comp["lta_a"]
+    meal_m, meal_a = comp["meal_m"], comp["meal_a"]
+    conveyance_m, conveyance_a = comp["conveyance_m"], comp["conveyance_a"]
+    self_edu_m, self_edu_a = comp["table1_self_edu_m"], comp["table1_self_edu_a"]
+    total_fbp_m, total_fbp_a = comp["total_fbp_m"], comp["total_fbp_a"]
 
     return {
         "field_text_data": {
@@ -545,6 +536,7 @@ def build_salary_annexure_v2_prefill(candidate, annexure=None):
             "SelfEducationAnnual": _format_num_v2(self_edu_a),
             "TotalFBPMonthly": _format_num_v2(total_fbp_m),
             "TotalFBPAnnual": _format_num_v2(total_fbp_a),
+            "Notes": _format_annexure_notes_summary(annexure, variant="salary_annexure"),
         },
         "field_date_data": {
             "EffectiveFromDate": effective_from,
@@ -566,16 +558,81 @@ _CITY_ALIASES = {
     "indore": "Indore",
     "noida": "Noida",
     "chicago": "Chicago",
+    "mumbai": "Mumbai",
+    "pune": "Pune",
+    "bengaluru": "Bengaluru",
+    "bangalore": "Bengaluru",
+    "hyderabad": "Hyderabad",
+    "chennai": "Chennai",
+    "delhi": "Delhi",
+    "new delhi": "New Delhi",
+    "kolkata": "Kolkata",
+    "jaipur": "Jaipur",
+    "surat": "Surat",
+    "vadodara": "Vadodara",
+    "gandhinagar": "Gandhinagar",
 }
+
+
+def _extract_city_from_branch_override(override_clean):
+    """Extract canonical city/office location from a passed branch_address override."""
+    import re
+
+    lowered = override_clean.lower()
+    if lowered in _CITY_ALIASES:
+        return _CITY_ALIASES[lowered]
+
+    # Match longest aliases first (e.g. "new delhi" before "delhi")
+    for alias in sorted(_CITY_ALIASES.keys(), key=len, reverse=True):
+        if re.search(rf"\b{re.escape(alias)}\b", lowered):
+            return _CITY_ALIASES[alias]
+
+    # Check active DB InterviewLocation city names if available
+    try:
+        from slots.models import InterviewLocation
+
+        for db_city in InterviewLocation.objects.filter(is_active=True).values_list("city", flat=True).distinct():
+            city_str = str(db_city or "").strip()
+            if city_str and re.search(rf"\b{re.escape(city_str.lower())}\b", lowered):
+                return city_str
+    except Exception:
+        pass
+
+    return override_clean
 
 
 def resolve_branch_location(candidate, branch_address_override=None):
     """
     Resolve `(city_display, branch_address)` for a candidate from MRF/Job location
-    matched against `slots.models.InterviewLocation`, honoring an explicit override.
+    matched against `slots.models.InterviewLocation`.
+    When `branch_address_override` is passed (e.g. during offer re-dispatch), derive
+    the office location from it and never fall back to a stale MRF/default branch.
     """
     import re
     from slots.models import InterviewLocation
+
+    override_clean = (branch_address_override or "").strip()
+    if override_clean:
+        city_from_override = _extract_city_from_branch_override(override_clean)
+        looks_like_location_name = (
+            "," not in override_clean
+            and not any(ch.isdigit() for ch in override_clean)
+            and len(override_clean.split()) <= 3
+        )
+        if looks_like_location_name:
+            try:
+                qs = InterviewLocation.objects.filter(is_active=True)
+                city_matches = qs.filter(city__iexact=city_from_override).order_by("-name", "-is_default", "created_at")
+                loc_obj = (
+                    city_matches.filter(name__icontains="Knowcraft Analytics Private Limited").first()
+                    or city_matches.first()
+                )
+                if loc_obj and loc_obj.full_address:
+                    formatted = re.sub(r",\s*", ", ", loc_obj.full_address.strip())
+                    return city_from_override, formatted
+            except Exception:
+                pass
+        return city_from_override, override_clean
 
     raw_loc = ""
     try:
@@ -592,23 +649,21 @@ def resolve_branch_location(candidate, branch_address_override=None):
     else:
         city_display = _CITY_ALIASES.get(city_key, first_token.title())
 
-    override_clean = (branch_address_override or "").strip()
-    if override_clean:
-        return city_display, override_clean
-
     # Look up active corporate office address in InterviewLocation
-    qs = InterviewLocation.objects.filter(is_active=True)
-    # Prefer official company rows ("Knowcraft Analytics Private Limited") over generic test rows
-    city_matches = qs.filter(city__iexact=city_display).order_by("-name", "-is_default", "created_at")
-    loc_obj = (
-        city_matches.filter(name__icontains="Knowcraft Analytics Private Limited").first()
-        or city_matches.first()
-        or qs.filter(is_default=True).first()
-    )
-
-    if loc_obj and loc_obj.full_address:
-        formatted = re.sub(r",\s*", ", ", loc_obj.full_address.strip())
-        return city_display, formatted
+    try:
+        qs = InterviewLocation.objects.filter(is_active=True)
+        # Prefer official company rows ("Knowcraft Analytics Private Limited") over generic test rows
+        city_matches = qs.filter(city__iexact=city_display).order_by("-name", "-is_default", "created_at")
+        loc_obj = (
+            city_matches.filter(name__icontains="Knowcraft Analytics Private Limited").first()
+            or city_matches.first()
+            or qs.filter(is_default=True).first()
+        )
+        if loc_obj and loc_obj.full_address:
+            formatted = re.sub(r",\s*", ", ", loc_obj.full_address.strip())
+            return city_display, formatted
+    except Exception:
+        pass
 
     return city_display, _DEFAULT_BRANCH_ADDRESS
 
@@ -618,35 +673,61 @@ def build_offer_letter_v2_prefill(
     annexure=None,
     reconfirmed_joining_date=None,
     branch_address=None,
+    extra_data=None,
 ):
     """
     [V2 WORKFLOW] Builds prefill field dictionary for Zoho Sign Offer Letter template matching Offer Letter - Archit Jindal.pdf.
     Includes Annexure A (probation rules: US Taxation: 6m, other: 3m; notice periods) and Annexure B breakdown.
+    Applies optional editable overrides from `extra_data` / OfferDocument `offer_fields`.
     """
+    from .pdf_maker import (
+        _apply_offer_salary_overrides,
+        _is_us_offer_variant,
+        compute_offer_compensation,
+    )
+
     if annexure is None:
         annexure = getattr(candidate, "salary_annexure", None)
 
-    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
-    designation = (annexure.designation if annexure and annexure.designation else None) or (
-        candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate"
+    overrides = extra_data if isinstance(extra_data, dict) else {}
+    effective_annexure = _apply_offer_salary_overrides(annexure, overrides)
+
+    candidate_name = (
+        overrides.get("candidate_name") or getattr(candidate, "candidate_name", None) or ""
+    ).strip() or "Candidate"
+    designation = (
+        overrides.get("designation")
+        or (effective_annexure.designation if effective_annexure and effective_annexure.designation else None)
+        or (candidate.job.designation.name if candidate.job and candidate.job.designation else "Associate")
     )
 
-    department = ""
-    try:
-        department = candidate.job.department.name
-    except Exception:
-        pass
+    department = overrides.get("department")
+    if department is None:
+        department = getattr(effective_annexure, "department", None) or ""
+    if not department:
+        try:
+            department = candidate.job.department.name
+        except Exception:
+            department = ""
 
-    location, resolved_branch_address = resolve_branch_location(candidate, branch_address)
+    effective_branch = branch_address or overrides.get("branch_address") or overrides.get("registered_office_address")
+    location, resolved_branch_address = resolve_branch_location(candidate, effective_branch)
+    if overrides.get("branch_location"):
+        location = str(overrides["branch_location"]).strip()
+    if overrides.get("registered_office_address"):
+        resolved_branch_address = str(overrides["registered_office_address"]).strip()
 
     # Address
-    address = ""
-    try:
-        onboarding_form = getattr(candidate, "onboarding_form", None)
-        if onboarding_form and onboarding_form.current_address:
-            address = onboarding_form.current_address.strip()
-    except Exception:
-        pass
+    address = str(
+        overrides.get("candidate_address") if "candidate_address" in overrides else (overrides.get("address") or "")
+    ).strip()
+    if not address:
+        try:
+            onboarding_form = getattr(candidate, "onboarding_form", None)
+            if onboarding_form and onboarding_form.current_address:
+                address = onboarding_form.current_address.strip()
+        except Exception:
+            pass
     if not address:
         address = (
             getattr(candidate, "location", None) or getattr(candidate, "address", None) or ""
@@ -654,9 +735,9 @@ def build_offer_letter_v2_prefill(
 
     # Dates
     today_date = timezone.now().date()
-    today_str = today_date.strftime("%B %d, %Y")
+    today_str = overrides.get("offer_date") or today_date.strftime("%B %d, %Y")
 
-    joining_date_obj = reconfirmed_joining_date or candidate.joining_date or today_date
+    joining_date_obj = reconfirmed_joining_date or overrides.get("joining_date") or candidate.joining_date or today_date
     if isinstance(joining_date_obj, str):
         try:
             from datetime import datetime
@@ -665,19 +746,26 @@ def build_offer_letter_v2_prefill(
             pass
     joining_date_str = joining_date_obj.strftime("%B %d, %Y") if hasattr(joining_date_obj, "strftime") else str(joining_date_obj)
 
-    # Probation rule from Workflow V2.xlsx:
-    # US Taxation Team: 6 months, Other departments: 3 months
-    dept_lower = department.lower()
-    if "taxation" in dept_lower or "tax" in dept_lower:
-        probation_period = "6 months"
-        probation_words = "six (6) months"
+    # Probation rule from Workflow V2.xlsx + Final Offer Letter_*.docx:
+    # US Taxation / US Accounts: 6 months, General departments: 3 months
+    team_raw = getattr(candidate, "team", "") or ""
+    explicit_variant = str(overrides.get("variant") or "").strip().lower()
+    if explicit_variant in ("us_accounts", "us_taxation", "us"):
+        is_us = True
+    elif explicit_variant in ("general", "standard"):
+        is_us = False
     else:
-        probation_period = "3 months"
-        probation_words = "three (3) months"
+        is_us = _is_us_offer_variant(department, team_raw, designation)
 
-    from .pdf_maker import compute_offer_compensation
+    probation_period = overrides.get("probation_period") or ("6 months" if is_us else "3 months")
+    probation_words = overrides.get("probation_words") or (
+        "6 (six) months" if ("6" in str(probation_period) or is_us) else "3 (three) months"
+    )
+    notice_probation = overrides.get("notice_period_probation") or "1 Month"
+    notice_confirmation = overrides.get("notice_period_confirmation") or "2 Months"
+    reporting_time = overrides.get("reporting_time") or "10:30 AM"
 
-    comp = compute_offer_compensation(annexure)
+    comp = compute_offer_compensation(effective_annexure)
     basic_m, basic_a = comp["basic_m"], comp["basic_a"]
     hra_m, hra_a = comp["hra_m"], comp["hra_a"]
     med_m, med_a = comp["med_m"], comp["med_a"]
@@ -700,14 +788,24 @@ def build_offer_letter_v2_prefill(
     emp_esic_m, emp_esic_a = comp["emp_esic_m"], comp["emp_esic_a"]
     emp_total_m, emp_total_a = comp["emp_total_m"], comp["emp_total_a"]
     ctc_m, ctc_a = comp["ctc_m"], comp["ctc_a"]
+    stat_b_m = comp.get("stat_b_m", emp_pf_m + emp_esic_m)
+    stat_b_a = comp.get("stat_b_a", emp_pf_a + emp_esic_a)
+    total_fixed_m = comp.get("total_fixed_m", gross_m + stat_b_m)
+    total_fixed_a = comp.get("total_fixed_a", gross_a + stat_b_a)
+    var_d_m = comp.get("var_d_m", emp_ins_m + emp_var_m + emp_grat_m)
+    var_d_a = comp.get("var_d_a", emp_ins_a + emp_var_a + emp_grat_a)
+    self_edu_m = comp.get("table1_self_edu_m", comp.get("self_edu_m", special_m + books_m))
+    self_edu_a = comp.get("table1_self_edu_a", comp.get("self_edu_a", self_edu_m * 12))
+    total_fbp_m = comp.get("total_fbp_m", basket_m)
+    total_fbp_a = comp.get("total_fbp_a", basket_a)
     ee_pt_m, ee_pt_a = comp["ee_pt_m"], comp["ee_pt_a"]
     ee_pf_m, ee_pf_a = comp["ee_pf_m"], comp["ee_pf_a"]
     ee_esic_m, ee_esic_a = comp["ee_esic_m"], comp["ee_esic_a"]
     ee_total_m, ee_total_a = comp["ee_total_m"], comp["ee_total_a"]
     net_m, net_a = comp["net_m"], comp["net_a"]
 
-    # Combined designation + department as used in exported Zoho template
-    designation_department = f"{designation} ({department} team)" if department else designation
+    # Combined designation + department matching Final Offer Letter_*.docx
+    designation_department = f"{designation}, {department}" if department else designation
 
     return {
         "field_text_data": {
@@ -729,9 +827,9 @@ def build_offer_letter_v2_prefill(
             "RegisteredOfficeAddress": resolved_branch_address,
             "ProbationPeriod": probation_period,
             "ProbationWords": probation_words,
-            "NoticePeriodProbation": "1 Month",
-            "NoticePeriodConfirmation": "2 Months",
-            "ReportingTime": "10:30 AM",
+            "NoticePeriodProbation": notice_probation,
+            "NoticePeriodConfirmation": notice_confirmation,
+            "ReportingTime": reporting_time,
 
             # Salary Annexure B - Monthly & Annual
             "Basic_DA": _format_num_v2(basic_m),
@@ -776,8 +874,18 @@ def build_offer_letter_v2_prefill(
             "EmployerGratuity_Annual": _format_num_v2(emp_grat_a),
             "EmployerESIC": _format_num_v2(emp_esic_m),
             "EmployerESIC_Annual": _format_num_v2(emp_esic_a),
+            "EmployerStatTotal": _format_num_v2(stat_b_m),
+            "EmployerStatTotal_Annual": _format_num_v2(stat_b_a),
+            "TotalFixedMonthly": _format_num_v2(total_fixed_m),
+            "TotalFixedAnnual": _format_num_v2(total_fixed_a),
             "EmployerTotal": _format_num_v2(emp_total_m),
             "EmployerTotal_Annual": _format_num_v2(emp_total_a),
+            "VariableBenefitsTotal": _format_num_v2(var_d_m),
+            "VariableBenefitsTotal_Annual": _format_num_v2(var_d_a),
+            "SelfEducationAllowance": _format_num_v2(self_edu_m),
+            "SelfEducationAllowance_Annual": _format_num_v2(self_edu_a),
+            "TotalFBP": _format_num_v2(total_fbp_m),
+            "TotalFBP_Annual": _format_num_v2(total_fbp_a),
 
             "CTCMonthly": _format_num_v2(ctc_m),
             "CTCAnnual": _format_num_v2(ctc_a),
@@ -794,7 +902,7 @@ def build_offer_letter_v2_prefill(
             "NetMonthly": _format_num_v2(net_m),
             "NetAnnual": _format_num_v2(net_a),
 
-            "Notes": (annexure.notes or "") if annexure else "",
+            "Notes": _format_annexure_notes_summary(effective_annexure, variant="offer", extra_data=overrides),
         },
         "field_date_data": {
             # Zoho date fields expect YYYY-MM-DD
@@ -1089,6 +1197,17 @@ _ZOHO_DATE_FIELD_TYPE_ID = "1890000000000187"
 _DEFAULT_HR_SIGNATORY_NAME = "Nikita Kulabker"
 _DEFAULT_HR_SIGNATORY_EMAIL = "nkulabker@knowcraft.in"
 
+STATUTORY_DUAL_SIGNER_TYPES = {"SA", "NDA", "BOND"}
+STATUTORY_SINGLE_SIGNER_TYPES = {"ISMS_1", "ISMS_2"}
+STATUTORY_DIRECT_DOC_TYPES = STATUTORY_DUAL_SIGNER_TYPES | STATUTORY_SINGLE_SIGNER_TYPES
+_STATUTORY_REQUEST_LABELS = {
+    "SA": "Service Agreement",
+    "NDA": "Non-Disclosure Agreement",
+    "BOND": "Employment Bond",
+    "ISMS_1": "IT Acceptable Usage Policy",
+    "ISMS_2": "ISMS Summary Policy",
+}
+
 
 def _has_zoho_oauth_config():
     """Return True when Zoho Sign OAuth settings are present for direct API dispatch."""
@@ -1102,8 +1221,9 @@ def _has_zoho_oauth_config():
 def _extract_offer_signature_field_rects(pdf_bytes):
     """
     Locate HR Signature, Candidate Signature, and Sign Date coordinates on the
-    generated Offer Letter PDF (Page 2 by default), using compact Zoho box sizes
-    clamped safely between heading text and the signature underline.
+    generated Offer Letter PDF (Page 2 by default). ONLY the final acceptance page
+    fields are used — per-page candidate signatures have been moved to statutory
+    eSign documents (SA/NDA/BOND/ISMS).
     """
     sig_w, sig_h = 105, 20
     date_w_px, date_h_px = 90, 14
@@ -1247,106 +1367,86 @@ def _resolve_offer_signatory_and_settings(
     return cleaned_actions, hr_orders, expiration_days, reminder_period
 
 
+def _build_zoho_signature_field(action_id, doc_id, page_no, rect, label):
+    """Build a Zoho Sign Signature image widget payload."""
+    return {
+        "field_type_id": _ZOHO_SIGNATURE_FIELD_TYPE_ID,
+        "field_category": "image",
+        "field_type_name": "Signature",
+        "field_label": label,
+        "field_name": label,
+        "is_mandatory": True,
+        "is_draggable": True,
+        "is_resizable": True,
+        "page_no": page_no,
+        "document_id": doc_id,
+        "action_id": action_id,
+        **rect,
+    }
+
+
+def _build_zoho_date_field(action_id, doc_id, page_no, rect, label="Sign Date"):
+    """Build a Zoho Sign Date widget payload using Asia/Kolkata and dd MMM yyyy."""
+    return {
+        "field_type_id": _ZOHO_DATE_FIELD_TYPE_ID,
+        "field_category": "datefield",
+        "field_type_name": "Date",
+        "field_label": label,
+        "field_name": label,
+        "is_mandatory": True,
+        "date_format": "dd MMM yyyy",
+        "time_zone": "Asia/Kolkata",
+        "page_no": page_no,
+        "document_id": doc_id,
+        "action_id": action_id,
+        **rect,
+        "text_property": {
+            "font_size": 11,
+            "font_color": "000000",
+            "font": "Arial",
+            "alignment": "LEFT",
+            "is_bold": False,
+            "is_italic": False,
+            "is_underline": False,
+        },
+    }
+
+
 def _build_offer_zoho_action_fields(action_id, doc_id, rects, is_hr):
-    """Build Zoho Sign signature/date widgets for an HR or Candidate signing action."""
-    page_no = rects["page_no"]
+    """Build Zoho Sign signature/date widgets for an HR or Candidate signing action.
+    Only the final acceptance page fields are used (per-page candidate signatures
+    are now handled exclusively by statutory eSign documents).
+    """
+    page_no = rects.get("page_no", 1)
     if is_hr:
         return [
-            {
-                "field_type_id": _ZOHO_SIGNATURE_FIELD_TYPE_ID,
-                "field_category": "image",
-                "field_type_name": "Signature",
-                "field_label": "HR Signature",
-                "field_name": "HR Signature",
-                "is_mandatory": True,
-                "is_draggable": True,
-                "is_resizable": True,
-                "page_no": page_no,
-                "document_id": doc_id,
-                "action_id": action_id,
-                **rects["hr_sig"],
-            }
+            _build_zoho_signature_field(action_id, doc_id, page_no, rects["hr_sig"], "HR Signature")
         ]
+
     return [
-        {
-            "field_type_id": _ZOHO_SIGNATURE_FIELD_TYPE_ID,
-            "field_category": "image",
-            "field_type_name": "Signature",
-            "field_label": "Candidate Signature",
-            "field_name": "Candidate Signature",
-            "is_mandatory": True,
-            "is_draggable": True,
-            "is_resizable": True,
-            "page_no": page_no,
-            "document_id": doc_id,
-            "action_id": action_id,
-            **rects["cand_sig"],
-        },
-        {
-            "field_type_id": _ZOHO_DATE_FIELD_TYPE_ID,
-            "field_category": "datefield",
-            "field_type_name": "Date",
-            "field_label": "Sign Date",
-            "field_name": "Sign Date",
-            "is_mandatory": True,
-            "date_format": "dd MMM yyyy",
-            "time_zone": "Asia/Kolkata",
-            "page_no": page_no,
-            "document_id": doc_id,
-            "action_id": action_id,
-            **rects["sign_date"],
-            "text_property": {
-                "font_size": 11,
-                "font_color": "000000",
-                "font": "Arial",
-                "alignment": "LEFT",
-                "is_bold": False,
-                "is_italic": False,
-                "is_underline": False,
-            },
-        },
+        _build_zoho_signature_field(action_id, doc_id, page_no, rects["cand_sig"], "Candidate Signature"),
+        _build_zoho_date_field(action_id, doc_id, page_no, rects["sign_date"], "Sign Date"),
     ]
 
 
-def _create_zoho_offer_pdf_request(
-    candidate,
-    annexure=None,
-    reconfirmed_joining_date=None,
-    branch_address=None,
-    recipient_email="",
-    request_name="",
-    is_quicksend=True,
+def _upload_pdf_attach_fields_and_submit(
+    headers,
+    filename,
+    pdf_bytes,
+    request_name,
+    actions,
+    build_fields_fn,
+    expiration_days=7,
+    reminder_period=1,
     notes=None,
-    template_id=None,
-    role_overrides=None,
+    is_quicksend=True,
 ):
     """
-    Render the Knowcraft Offer Letter PDF directly and upload it via Zoho Sign
-    POST /requests -> PUT /requests/{id} (Signature & Sign Date widgets) -> /submit.
-    This avoids Zoho Sign template {{TF:PF:...}} white-box masking and clipping.
+    Shared 3-step Zoho Sign direct PDF workflow:
+      1) POST /requests to upload PDF and create actions
+      2) PUT /requests/{id} to attach positioned signature/date fields
+      3) POST /requests/{id}/submit (if is_quicksend=True), cleaning up draft on failure
     """
-    from .pdf_maker import generate_offer_letter_pdf
-
-    filename, pdf_bytes, _ = generate_offer_letter_pdf(
-        candidate,
-        annexure,
-        reconfirmed_joining_date,
-        branch_address=branch_address,
-        for_esign=True,
-    )
-    rects = _extract_offer_signature_field_rects(pdf_bytes)
-
-    access_token = get_access_token()
-    headers = {"Authorization": f"Zoho-oauthtoken {access_token}"}
-
-    actions, hr_orders, expiration_days, reminder_period = _resolve_offer_signatory_and_settings(
-        headers=headers,
-        candidate=candidate,
-        recipient_email=recipient_email,
-        template_id=template_id,
-        role_overrides=role_overrides,
-    )
-
     request_body = {
         "request_name": request_name,
         "is_sequential": True,
@@ -1388,10 +1488,9 @@ def _create_zoho_offer_pdf_request(
                 "signing_order": act.get("signing_order", 1),
             }
             if (act.get("action_type") or "SIGN").upper() == "SIGN":
-                is_hr_act = act.get("signing_order") in hr_orders
-                act_entry["fields"] = _build_offer_zoho_action_fields(
-                    act["action_id"], doc_id, rects, is_hr=is_hr_act
-                )
+                fields = build_fields_fn(act, doc_id)
+                if fields:
+                    act_entry["fields"] = fields
             updated_actions.append(act_entry)
 
         put_resp = requests.put(
@@ -1438,6 +1537,97 @@ def _create_zoho_offer_pdf_request(
         raise
 
 
+def _create_zoho_offer_pdf_request(
+    candidate,
+    annexure=None,
+    reconfirmed_joining_date=None,
+    branch_address=None,
+    recipient_email="",
+    request_name="",
+    is_quicksend=True,
+    notes=None,
+    template_id=None,
+    role_overrides=None,
+    extra_data=None,
+):
+    """
+    Render the Knowcraft Offer Letter PDF directly and upload it via Zoho Sign
+    POST /requests -> PUT /requests/{id} (Signature & Sign Date widgets) -> /submit.
+    This avoids Zoho Sign template {{TF:PF:...}} white-box masking and clipping.
+    """
+    from .pdf_maker import generate_offer_letter_pdf
+
+    filename, pdf_bytes, _ = generate_offer_letter_pdf(
+        candidate,
+        annexure,
+        reconfirmed_joining_date,
+        branch_address=branch_address,
+        for_esign=True,
+        extra_data=extra_data,
+    )
+    rects = _extract_offer_signature_field_rects(pdf_bytes)
+
+    access_token = get_access_token()
+    headers = {"Authorization": f"Zoho-oauthtoken {access_token}"}
+
+    actions, hr_orders, expiration_days, reminder_period = _resolve_offer_signatory_and_settings(
+        headers=headers,
+        candidate=candidate,
+        recipient_email=recipient_email,
+        template_id=template_id,
+        role_overrides=role_overrides,
+    )
+
+    return _upload_pdf_attach_fields_and_submit(
+        headers=headers,
+        filename=filename,
+        pdf_bytes=pdf_bytes,
+        request_name=request_name,
+        actions=actions,
+        build_fields_fn=lambda act, doc_id: _build_offer_zoho_action_fields(
+            act["action_id"], doc_id, rects, is_hr=(act.get("signing_order") in hr_orders)
+        ),
+        expiration_days=expiration_days,
+        reminder_period=reminder_period,
+        notes=notes,
+        is_quicksend=is_quicksend,
+    )
+
+
+def resolve_offer_template_id(candidate, extra_data=None):
+    """Return US Accounts or General Zoho Sign Offer Letter template ID for a candidate."""
+    general_id = (getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None) or "").strip() or None
+    us_id = (getattr(settings, "ZOHO_OFFER_LETTER_US_TEMPLATE_ID", None) or "").strip() or None
+    if not us_id:
+        return general_id
+
+    if isinstance(extra_data, dict):
+        explicit_variant = str(extra_data.get("variant") or "").strip().lower()
+        if explicit_variant in ("us_accounts", "us_taxation", "us"):
+            return us_id
+        if explicit_variant in ("general", "standard"):
+            return general_id
+
+    from .pdf_maker import _is_us_offer_variant
+
+    department = (extra_data.get("department") if isinstance(extra_data, dict) else None) or ""
+    designation = (extra_data.get("designation") if isinstance(extra_data, dict) else None) or ""
+    if not department:
+        try:
+            department = getattr(candidate.job.department, "name", "") or ""
+        except Exception:
+            pass
+    if not designation:
+        try:
+            designation = getattr(candidate.job.designation, "name", "") or ""
+        except Exception:
+            pass
+    team_raw = getattr(candidate, "team", "") or ""
+    if _is_us_offer_variant(department, team_raw, designation):
+        return us_id
+    return general_id
+
+
 def send_offer_letter_v2_zoho(
     candidate,
     reconfirmed_joining_date=None,
@@ -1445,10 +1635,13 @@ def send_offer_letter_v2_zoho(
     role_overrides=None,
     branch_address=None,
     zoho_only=False,
+    extra_data=None,
+    offer_doc=None,
 ):
     """
     [V2 WORKFLOW] Auto-generates and sends Offer Letter via Zoho Sign direct PDF upload (or PDF maker fallback).
     Applies probation rules (US Taxation: 6m, other: 3m), reconfirmed joining date, and Remuneration Annexure B.
+    Supports optional `offer_doc` (versioned OfferDocument draft) and full `extra_data` field overrides.
     Updates candidate status to 'offer_sent' and logs OfferDocument.
     Returns: dict with status, mode, and details.
     """
@@ -1460,22 +1653,42 @@ def send_offer_letter_v2_zoho(
     logger = logging.getLogger(__name__)
 
     annexure = getattr(candidate, "salary_annexure", None)
-    template_id = (getattr(settings, "ZOHO_OFFER_LETTER_TEMPLATE_ID", None) or "").strip() or None
+    merged_extra = {}
+    if offer_doc is not None and isinstance(getattr(offer_doc, "offer_fields", None), dict):
+        merged_extra.update(offer_doc.offer_fields)
+    if isinstance(extra_data, dict):
+        merged_extra.update(extra_data)
+
+    effective_extra = merged_extra or None
+    template_id = resolve_offer_template_id(candidate, extra_data=effective_extra)
     has_zoho_creds = _has_zoho_oauth_config()
-    candidate_display_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
+    candidate_display_name = (
+        (merged_extra.get("candidate_name") or getattr(candidate, "candidate_name", None) or "").strip()
+        or "Candidate"
+    )
     candidate_slug = slugify(candidate_display_name) or "candidate"
-    recipient_email = (candidate.candidate_email or getattr(candidate, "email", None) or "").strip()
+    recipient_email = (
+        merged_extra.get("candidate_email")
+        or getattr(candidate, "candidate_email", None)
+        or getattr(candidate, "email", None)
+        or ""
+    ).strip()
 
     if zoho_only and not has_zoho_creds:
         raise ZohoSignDispatchError("Zoho Sign credentials are not configured.")
     if zoho_only and not recipient_email:
         raise ZohoSignDispatchError("Candidate email is required to send the offer through Zoho Sign.")
 
-    if reconfirmed_joining_date:
-        candidate.joining_date = reconfirmed_joining_date
+    effective_joining = reconfirmed_joining_date or merged_extra.get("joining_date")
+    if effective_joining:
+        candidate.joining_date = effective_joining
         candidate.save(update_fields=["joining_date"])
 
+    effective_branch = branch_address or merged_extra.get("branch_address")
+
     def _get_or_init_offer_doc():
+        if offer_doc is not None:
+            return offer_doc
         existing = OfferDocument.objects.filter(application=candidate).order_by("-created_at").first()
         if existing is not None:
             existing_status = (getattr(existing, "status", None) or "").lower()
@@ -1484,7 +1697,15 @@ def send_offer_letter_v2_zoho(
             # only reuse an unfinished local draft or failed attempt without a Zoho doc ID.
             if existing_status in {"draft", "failed"} and not existing_zoho_id:
                 return existing
-        return OfferDocument(application=candidate)
+            next_ver = (getattr(existing, "version", 1) or 1) + 1
+            new_doc = OfferDocument(application=candidate)
+            new_doc.version = next_ver
+            new_doc.is_latest = True
+            return new_doc
+        new_doc = OfferDocument(application=candidate)
+        new_doc.version = 1
+        new_doc.is_latest = True
+        return new_doc
 
     # 1. Dispatch rendered Offer Letter PDF directly to Zoho Sign (zero white-box template artifacts)
     if has_zoho_creds and recipient_email:
@@ -1492,8 +1713,8 @@ def send_offer_letter_v2_zoho(
             resp_data = _create_zoho_offer_pdf_request(
                 candidate=candidate,
                 annexure=annexure,
-                reconfirmed_joining_date=reconfirmed_joining_date,
-                branch_address=branch_address,
+                reconfirmed_joining_date=effective_joining,
+                branch_address=effective_branch,
                 recipient_email=recipient_email,
                 request_name=f"Offer Letter - {candidate_display_name}",
                 is_quicksend=is_quicksend,
@@ -1504,6 +1725,7 @@ def send_offer_letter_v2_zoho(
                 ),
                 template_id=template_id,
                 role_overrides=role_overrides,
+                extra_data=effective_extra,
             )
             request_id = resp_data.get("requests", {}).get("request_id")
             doc_ids = resp_data.get("requests", {}).get("document_ids", [])
@@ -1513,20 +1735,32 @@ def send_offer_letter_v2_zoho(
                     "Zoho Sign did not return the offer request and document IDs."
                 )
 
-            offer_doc = _get_or_init_offer_doc()
-            offer_doc.zoho_document_id = doc_id
-            offer_doc.status = "sent" if is_quicksend else "draft"
-            offer_doc.sent_at = timezone.now()
-            offer_doc.raw_response = resp_data
+            target_offer_doc = _get_or_init_offer_doc()
+            target_offer_doc.zoho_document_id = doc_id
+            target_offer_doc.status = "sent" if is_quicksend else "draft"
+            target_offer_doc.sent_at = timezone.now()
+            target_offer_doc.raw_response = resp_data
+            target_offer_doc.is_latest = True
+            if effective_extra:
+                target_offer_doc.offer_fields = {
+                    **(getattr(target_offer_doc, "offer_fields", None) or {}),
+                    **effective_extra,
+                }
 
             if request_id:
                 try:
                     pdf_bytes = download_zoho_sign_pdf(request_id)
-                    offer_doc.signed_file.save(f"{candidate_slug}-offer-letter-sent.pdf", ContentFile(pdf_bytes), save=False)
+                    target_offer_doc.signed_file.save(f"{candidate_slug}-offer-letter-sent.pdf", ContentFile(pdf_bytes), save=False)
                 except Exception:
                     pass
 
-            offer_doc.save()
+            target_offer_doc.save()
+            try:
+                OfferDocument.objects.filter(application=candidate, is_latest=True).exclude(
+                    pk=getattr(target_offer_doc, "pk", None)
+                ).update(is_latest=False)
+            except Exception:
+                pass
             ok, reason = automation_engine(candidate, candidate.status, "offer_sent")
             if not ok and candidate.status != "offer_sent":
                 logger.warning(
@@ -1541,7 +1775,8 @@ def send_offer_letter_v2_zoho(
                 "mode": "zoho_pdf",
                 "request_id": request_id,
                 "document_id": doc_id,
-                "offer_document_id": str(offer_doc.id),
+                "offer_document_id": str(target_offer_doc.id),
+                "version": getattr(target_offer_doc, "version", 1),
             }
         except ZohoSignDispatchError:
             raise
@@ -1563,14 +1798,27 @@ def send_offer_letter_v2_zoho(
     filename, pdf_bytes, _ = generate_offer_letter_pdf(
         candidate,
         annexure,
-        reconfirmed_joining_date,
-        branch_address=branch_address,
+        effective_joining,
+        branch_address=effective_branch,
+        extra_data=effective_extra,
     )
-    offer_doc = _get_or_init_offer_doc()
-    offer_doc.status = "sent"
-    offer_doc.sent_at = timezone.now()
-    offer_doc.signed_file.save(f"{candidate_slug}-offer-letter.pdf", ContentFile(pdf_bytes), save=False)
-    offer_doc.save()
+    target_offer_doc = _get_or_init_offer_doc()
+    target_offer_doc.status = "sent"
+    target_offer_doc.sent_at = timezone.now()
+    target_offer_doc.is_latest = True
+    if effective_extra:
+        target_offer_doc.offer_fields = {
+            **(getattr(target_offer_doc, "offer_fields", None) or {}),
+            **effective_extra,
+        }
+    target_offer_doc.signed_file.save(f"{candidate_slug}-offer-letter.pdf", ContentFile(pdf_bytes), save=False)
+    target_offer_doc.save()
+    try:
+        OfferDocument.objects.filter(application=candidate, is_latest=True).exclude(
+            pk=getattr(target_offer_doc, "pk", None)
+        ).update(is_latest=False)
+    except Exception:
+        pass
 
     automation_engine(candidate, candidate.status, "offer_sent")
     logger.info("Auto-generated Offer Letter locally for %s", candidate.candidate_name)
@@ -1578,8 +1826,9 @@ def send_offer_letter_v2_zoho(
     return {
         "status": "success",
         "mode": "pdf_maker",
-        "offer_document_id": str(offer_doc.id),
-        "file_url": offer_doc.signed_file.url if offer_doc.signed_file else None,
+        "offer_document_id": str(target_offer_doc.id),
+        "version": getattr(target_offer_doc, "version", 1),
+        "file_url": target_offer_doc.signed_file.url if target_offer_doc.signed_file else None,
     }
 
 send_offer_letter_zoho = send_offer_letter_v2_zoho
@@ -1648,13 +1897,31 @@ def zoho_sign_webhook(request):
         from onboarding.models import DocumentEsignTask
         # Prefer matching by document_id, fallback to request_id
         if document_id:
-            try:
-                doc = OfferDocument.objects.select_related("application").get(zoho_document_id=document_id)
-                doc_type = 'OfferDocument'
-            except OfferDocument.DoesNotExist:
-                doc = DocumentEsignTask.objects.select_related("job_application").get(zoho_document_id=document_id)
-                doc_type = 'DocumentEsignTask'
-        
+            doc = (
+                OfferDocument.objects.select_related("application")
+                .filter(zoho_document_id=document_id)
+                .first()
+            )
+            if doc is not None:
+                doc_type = "OfferDocument"
+            else:
+                doc = (
+                    DocumentEsignTask.objects.select_related("job_application")
+                    .filter(zoho_document_id=document_id)
+                    .first()
+                )
+                if doc is not None:
+                    doc_type = "DocumentEsignTask"
+
+        if not doc and request_id:
+            doc = (
+                DocumentEsignTask.objects.select_related("job_application")
+                .filter(zoho_request_id=request_id)
+                .first()
+            )
+            if doc is not None:
+                doc_type = "DocumentEsignTask"
+
         if not doc:
             raise Exception("No document found")
             
@@ -2127,6 +2394,27 @@ def recall_zoho_offer(offer_document):
         print(f"Exception during Zoho recall: {e}")
         return False
 
+def mark_manual_esign_upload_meta(existing_meta=None, override_meta=None):
+    """Return source_meta marking an e-sign document as manually uploaded by HR."""
+    base = dict(existing_meta or {})
+    if isinstance(override_meta, dict):
+        base.update(override_meta)
+    base["auto_generated"] = False
+    base["direct_zoho"] = False
+    base["manual_upload"] = True
+    return base
+
+
+def is_manual_esign_upload(document_task):
+    """Return True when the DocumentEsignTask holds a manually uploaded source_file."""
+    if not document_task or not getattr(document_task, "source_file", None):
+        return False
+    meta = getattr(document_task, "source_meta", None) or {}
+    if meta.get("manual_upload"):
+        return True
+    return not bool(meta.get("auto_generated"))
+
+
 def send_document_to_zoho_sign(document_task):
     """
     Sends one DocumentEsignTask's source_file to Zoho Sign for the candidate to sign.
@@ -2192,6 +2480,723 @@ def send_document_to_zoho_sign(document_task):
         print(f"Unable to send {document_task.doc_type} to Zoho Sign: {e}")
  
     return None
+
+
+def _resolve_statutory_recipient_email(candidate):
+    """Return preferred e-sign email for a statutory document (work_email first, then personal email)."""
+    return (
+        getattr(candidate, "work_email", None)
+        or getattr(candidate, "candidate_email", None)
+        or getattr(candidate, "email", None)
+        or ""
+    ).strip()
+
+
+def _statutory_default_rects(doc_type):
+    """Fallback Zoho Sign signature/date coordinates if pdfplumber inspection yields no cues."""
+    sig_w, sig_h = 105, 20
+    date_w, date_h = 90, 14
+    if doc_type == "NDA":
+        return {
+            "page_no": 3,
+            "hr_sig": {"x_coord": 72, "y_coord": 299, "abs_width": sig_w, "abs_height": sig_h},
+            "cand_sig": {"x_coord": 316, "y_coord": 299, "abs_width": sig_w, "abs_height": sig_h},
+            "sign_date": {"x_coord": 344, "y_coord": 349, "abs_width": date_w, "abs_height": date_h},
+        }
+    if doc_type == "BOND":
+        return {
+            "page_no": 1,
+            "cand_sig": {"x_coord": 61, "y_coord": 92, "abs_width": sig_w, "abs_height": sig_h},
+            "hr_sig": {"x_coord": 61, "y_coord": 164, "abs_width": sig_w, "abs_height": sig_h},
+            "official_sig": {"x_coord": 428, "y_coord": 274, "abs_width": sig_w, "abs_height": sig_h},
+            "sign_date": {"x_coord": 90, "y_coord": 141, "abs_width": date_w, "abs_height": date_h},
+        }
+    if doc_type in STATUTORY_SINGLE_SIGNER_TYPES:
+        return {
+            "page_no": 0,
+            "cand_sig": {"x_coord": 50, "y_coord": 439, "abs_width": sig_w, "abs_height": sig_h},
+            "sign_date": {"x_coord": 80, "y_coord": 489, "abs_width": date_w, "abs_height": date_h},
+        }
+    return {
+        "page_no": 9,
+        "hr_sig": {"x_coord": 61, "y_coord": 142, "abs_width": sig_w, "abs_height": sig_h},
+        "cand_sig": {"x_coord": 61, "y_coord": 269, "abs_width": sig_w, "abs_height": sig_h},
+        "sign_date": {"x_coord": 89, "y_coord": 321, "abs_width": date_w, "abs_height": date_h},
+    }
+
+
+def _clamp_statutory_sig_y(underline_word, page_words):
+    """Compute y_coord just above an underline while clearing any text directly above it."""
+    ux0 = underline_word["x0"]
+    ux1 = underline_word["x1"]
+    utop = underline_word["top"]
+    above = [
+        w for w in page_words
+        if (utop - 55) <= w["top"] < (utop - 2)
+        and w["x1"] >= (ux0 - 40)
+        and w["x0"] <= (ux1 + 90)
+    ]
+    anchor_bottom = max((w["bottom"] for w in above), default=0)
+    sig_y = int(round(utop - 17))
+    if anchor_bottom:
+        sig_y = max(int(round(anchor_bottom + 4)), sig_y)
+    return max(40, sig_y)
+
+
+def _extract_statutory_signature_field_rects(pdf_bytes, doc_type, candidate_name=None):
+    """
+    Locate signature and sign-date coordinates for any Statutory Document PDF (SA,
+    NDA, BOND, ISMS_1, ISMS_2) using pdfplumber text and underline cues.
+    Additionally places a Candidate Signature widget on the **right side near the
+    bottom** of *every page* (required for legal eSign docs). The final-page
+    HR/candidate fields (and date) are left untouched. HANDBOOK is excluded.
+    """
+    code = (doc_type or "").strip().upper()
+    sig_w, sig_h = 105, 20
+    date_w_px, date_h_px = 90, 14
+    rects = _statutory_default_rects(code)
+    rects["cand_sigs_per_page"] = []  # (page_idx, rect) tuples for right-side sigs on EVERY page
+    cand_tokens = [
+        tok.lower()
+        for tok in str(candidate_name or "").replace("(", " ").replace(")", " ").split()
+        if len(tok) >= 3
+    ]
+
+    try:
+        import io
+        import pdfplumber
+
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            pages = list(pdf.pages)
+            if not pages:
+                return rects
+
+            target_idx = None
+            target_words = []
+            target_underlines = []
+
+            if code in STATUTORY_SINGLE_SIGNER_TYPES:
+                rects["page_no"] = len(pages) - 1
+                for idx in range(len(pages) - 1, -1, -1):
+                    page_text = pages[idx].extract_text() or ""
+                    words = pages[idx].extract_words() or []
+                    underlines = [
+                        w for w in words
+                        if len(w.get("text", "")) >= 8 and set(w.get("text", "")) == {"_"}
+                    ]
+                    if underlines and (
+                        "EMPLOYEE ACKNOWLEDGMENT" in page_text.upper()
+                        or "E-SIGNATURE" in page_text.upper()
+                        or idx == len(pages) - 1
+                    ):
+                        target_idx = idx
+                        target_words = words
+                        target_underlines = underlines
+                        break
+            else:
+                for idx, page in enumerate(pages):
+                    page_text = page.extract_text() or ""
+                    words = page.extract_words() or []
+                    underlines = [
+                        w for w in words
+                        if len(w.get("text", "")) >= 8 and set(w.get("text", "")) == {"_"}
+                    ]
+                    if len(underlines) < 2:
+                        continue
+                    upper_text = page_text.upper()
+                    if (
+                        "AUTHORIZED SIGNATORY" in upper_text
+                        or "NIKITA" in upper_text
+                        or "PRATIK" in upper_text
+                        or "SIGNED AND DELIVERED BY" in upper_text
+                        or "ACCEPTED AND AGREED" in upper_text
+                    ):
+                        target_idx = idx
+                        target_words = words
+                        target_underlines = underlines
+                        break
+
+            if target_idx is None or not target_underlines:
+                # Still add per-page sigs even if final-page detection failed
+                pass
+            else:
+                rects["page_no"] = target_idx
+                cand_line = None
+                hr_line = None
+                official_line = None
+
+                for u in target_underlines:
+                    below = [
+                        w for w in target_words
+                        if (u["bottom"] - 1) <= w["top"] <= (u["bottom"] + 55)
+                        and w["x1"] >= (u["x0"] - 40)
+                        and w["x0"] <= (u["x1"] + 90)
+                    ]
+                    below_text = " ".join(w.get("text", "").lower() for w in below)
+                    if any(k in below_text for k in ("pratik", "official", "director")):
+                        official_line = official_line or u
+                    elif any(k in below_text for k in ("signatory", "nikita", "knowcraft", "hr manager")):
+                        hr_line = hr_line or u
+                    elif (cand_tokens and any(tok in below_text for tok in cand_tokens)) or any(
+                        k in below_text for k in ("employee", "date:")
+                    ):
+                        cand_line = cand_line or u
+
+                if code in STATUTORY_SINGLE_SIGNER_TYPES:
+                    cand_line = cand_line or target_underlines[-1]
+                elif code == "NDA":
+                    by_x = sorted(target_underlines, key=lambda w: w["x0"])
+                    hr_line = hr_line or by_x[0]
+                    cand_line = cand_line or by_x[-1]
+                elif code == "BOND":
+                    by_top = sorted(target_underlines, key=lambda w: w["top"])
+                    cand_line = cand_line or by_top[0]
+                    if len(by_top) >= 2:
+                        hr_line = hr_line or by_top[1]
+                    if len(by_top) >= 3:
+                        official_line = official_line or by_top[2]
+                else:  # SA
+                    by_top = sorted(target_underlines, key=lambda w: w["top"])
+                    hr_line = hr_line or by_top[0]
+                    if len(by_top) >= 2:
+                        cand_line = cand_line or by_top[1]
+
+                if hr_line is not None:
+                    rects["hr_sig"] = {
+                        "x_coord": max(40, int(round(hr_line["x0"]))),
+                        "y_coord": _clamp_statutory_sig_y(hr_line, target_words),
+                        "abs_width": sig_w,
+                        "abs_height": sig_h,
+                    }
+                if cand_line is not None:
+                    rects["cand_sig"] = {
+                        "x_coord": max(40, int(round(cand_line["x0"]))),
+                        "y_coord": _clamp_statutory_sig_y(cand_line, target_words),
+                        "abs_width": sig_w,
+                        "abs_height": sig_h,
+                    }
+                if official_line is not None:
+                    rects["official_sig"] = {
+                        "x_coord": max(40, int(round(official_line["x0"]))),
+                        "y_coord": _clamp_statutory_sig_y(official_line, target_words),
+                        "abs_width": sig_w,
+                        "abs_height": sig_h,
+                    }
+
+                # Match exact "Date:" cue (colon distinguishes signature Date: from table labels)
+                date_words = [
+                    w for w in target_words
+                    if w.get("text", "").strip().lower().startswith("date:")
+                ]
+                if cand_line is not None and date_words:
+                    same_col_dates = [
+                        w for w in date_words
+                        if w["top"] >= (cand_line["top"] - 2)
+                        and w["x1"] >= (cand_line["x0"] - 40)
+                        and w["x0"] <= (cand_line["x1"] + 90)
+                    ]
+                    chosen_date = (
+                        min(same_col_dates, key=lambda w: w["top"] - cand_line["top"])
+                        if same_col_dates
+                        else min(date_words, key=lambda w: abs(w["top"] - cand_line["bottom"]))
+                    )
+                elif date_words:
+                    chosen_date = date_words[-1]
+                else:
+                    chosen_date = None
+
+                if chosen_date is not None:
+                    rects["sign_date"] = {
+                        "x_coord": int(round(chosen_date["x1"] + 5)),
+                        "y_coord": max(40, int(round(chosen_date["top"] - 1))),
+                        "abs_width": date_w_px,
+                        "abs_height": date_h_px,
+                    }
+
+            # 2. Per-page candidate signature on RIGHT SIDE near bottom of EVERY page
+            #    (for all statutory eSign docs). Does not affect final-page fields.
+            sig_w_right, sig_h_right = 145, 32
+            for p_idx, page in enumerate(pages):
+                page_w = getattr(page, "width", 612) or 612
+                page_h = getattr(page, "height", 792) or 792
+                right_x = int(page_w - 165)   # ~1.2–1.5" from right
+                bottom_y = int(page_h - 125)  # ~1.7" from bottom
+                words = page.extract_words() or []
+                if words:
+                    lowest_on_right = max(
+                        (w.get("bottom", 0) for w in words if w.get("x0", 0) > page_w * 0.52),
+                        default=bottom_y + 30,
+                    )
+                    bottom_y = max(bottom_y, int(lowest_on_right + 22))
+
+                rect = {
+                    "x_coord": max(320, right_x),
+                    "y_coord": max(60, min(bottom_y, int(page_h - 75))),
+                    "abs_width": sig_w_right,
+                    "abs_height": sig_h_right,
+                }
+                rects["cand_sigs_per_page"].append((p_idx, rect))
+    except Exception:
+        pass
+    return rects
+
+
+def _resolve_statutory_signatories(candidate, doc_type, recipient_email, role_overrides=None):
+    """
+    Build Zoho Sign sequential action definitions and role mapping for a statutory
+    document type:
+      - SA, NDA, BOND: HR Signatory (order 1) -> Candidate (order 2) [+ optional Official for BOND]
+      - ISMS_1, ISMS_2: Candidate only (order 1)
+    """
+    overrides = role_overrides or {}
+    code = (doc_type or "").strip().upper()
+    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
+
+    def _pick_override(*keys):
+        for k in keys:
+            if isinstance(overrides.get(k), dict):
+                return overrides[k]
+            for ok, ov in overrides.items():
+                if str(ok).lower() == str(k).lower() and isinstance(ov, dict):
+                    return ov
+        return {}
+
+    cand_ov = _pick_override("Candidate", "Employee", "R2", "R1")
+    cand_name = (cand_ov.get("recipient_name") or candidate_name).strip()
+    cand_email = (cand_ov.get("recipient_email") or recipient_email).strip()
+
+    if code in STATUTORY_SINGLE_SIGNER_TYPES:
+        actions = [
+            {
+                "recipient_name": cand_name,
+                "recipient_email": cand_email,
+                "action_type": "SIGN",
+                "signing_order": 1,
+                "verify_recipient": False,
+            }
+        ]
+        return actions, {1: "candidate"}, 15, 2
+
+    hr_ov = _pick_override("HR", "R1")
+    hr_name = (
+        hr_ov.get("recipient_name")
+        or getattr(settings, "ZOHO_HR_SIGNATORY_NAME", None)
+        or _DEFAULT_HR_SIGNATORY_NAME
+    ).strip()
+    hr_email = (
+        hr_ov.get("recipient_email")
+        or getattr(settings, "ZOHO_HR_SIGNATORY_EMAIL", None)
+        or _DEFAULT_HR_SIGNATORY_EMAIL
+    ).strip()
+
+    actions = [
+        {
+            "recipient_name": hr_name,
+            "recipient_email": hr_email,
+            "action_type": "SIGN",
+            "signing_order": 1,
+            "verify_recipient": False,
+        },
+        {
+            "recipient_name": cand_name,
+            "recipient_email": cand_email,
+            "action_type": "SIGN",
+            "signing_order": 2,
+            "verify_recipient": False,
+        },
+    ]
+    role_map = {1: "hr", 2: "candidate"}
+
+    if code == "BOND":
+        official_ov = _pick_override("Official", "Management", "R3")
+        official_email = (
+            official_ov.get("recipient_email")
+            or getattr(settings, "ZOHO_BOND_OFFICIAL_SIGNATORY_EMAIL", None)
+            or ""
+        ).strip()
+        if official_email:
+            official_name = (
+                official_ov.get("recipient_name")
+                or getattr(settings, "ZOHO_BOND_OFFICIAL_SIGNATORY_NAME", None)
+                or "Pratik Shah"
+            ).strip()
+            actions.append(
+                {
+                    "recipient_name": official_name,
+                    "recipient_email": official_email,
+                    "action_type": "SIGN",
+                    "signing_order": 3,
+                    "verify_recipient": False,
+                }
+            )
+            role_map[3] = "official"
+
+    return actions, role_map, 15, 2
+
+
+def _build_statutory_zoho_action_fields(action_id, doc_id, rects, role_kind):
+    """Build Zoho Sign widgets for an HR, Candidate, or Official statutory action.
+
+    For Candidate we ALSO add a signature widget on the *right side near the
+    bottom* of every page (in addition to the final acceptance-page field
+    and date — those are left completely untouched). This fulfills the per-page
+    eSign requirement for SA, NDA, BOND, ISMS_1, ISMS_2.
+    """
+    page_no = rects.get("page_no", 0)
+    if role_kind == "hr":
+        if "hr_sig" not in rects:
+            return []
+        return [
+            _build_zoho_signature_field(action_id, doc_id, page_no, rects["hr_sig"], "HR Signature")
+        ]
+    if role_kind == "official":
+        if "official_sig" not in rects:
+            return []
+        return [
+            _build_zoho_signature_field(
+                action_id, doc_id, page_no, rects["official_sig"], "Official Signature"
+            )
+        ]
+
+    # Candidate: final-page signature + date + per-page signatures on every page
+    fields = [
+        _build_zoho_signature_field(
+            action_id, doc_id, page_no, rects.get("cand_sig", {"x_coord": 50, "y_coord": 400, "abs_width": 105, "abs_height": 20}),
+            "Employee Signature"
+        ),
+        _build_zoho_date_field(action_id, doc_id, page_no, rects.get("sign_date", {"x_coord": 80, "y_coord": 450, "abs_width": 90, "abs_height": 14}), "Sign Date"),
+    ]
+
+    for p_idx, r in rects.get("cand_sigs_per_page", []):
+        label = f"Candidate Signature (Page {p_idx + 1})"
+        fields.append(
+            _build_zoho_signature_field(action_id, doc_id, p_idx, r, label)
+        )
+
+    return fields
+
+
+def send_statutory_document_to_zoho(
+    candidate,
+    doc_type,
+    document_task=None,
+    reconfirmed_joining_date=None,
+    branch_address=None,
+    extra_data=None,
+    is_quicksend=True,
+    zoho_only=False,
+    role_overrides=None,
+    recipient_email=None,
+    request_name=None,
+    notes=None,
+    use_kyc_ocr=True,
+    force_regenerate=False,
+):
+    """
+    Generate one Statutory Document PDF directly from code / Statutory Documents/
+    and upload it to Zoho Sign via POST /requests -> PUT fields -> POST /submit.
+    Persists generated PDF to DocumentEsignTask.source_file and Zoho IDs/status.
+
+    NEW: Pre-flight check on OnboardingForm fields (Gender, Permanent Address as per Aadhar,
+    PAN, Father Name, Age, Notice Periods) for statutory types only (HANDBOOK excluded).
+    If missing, returns "ready_fallback", creates HR task, sets status=pending and
+    blocks Zoho dispatch / PDF generation.
+    """
+    import logging
+    from django.core.files.base import ContentFile
+    from onboarding.models import DocumentEsignTask
+    from .pdf_maker import generate_statutory_document_pdf
+    from .task_generation import create_task
+
+    logger = logging.getLogger(__name__)
+    code = (doc_type or "").strip().upper()
+    if code not in STATUTORY_DIRECT_DOC_TYPES:
+        raise ValueError(f"Unsupported statutory document type for direct Zoho e-sign: {doc_type}")
+
+    candidate_name = (getattr(candidate, "candidate_name", None) or "").strip() or "Candidate"
+    target_email = (recipient_email or _resolve_statutory_recipient_email(candidate)).strip()
+    has_zoho_creds = _has_zoho_oauth_config()
+
+    # Never overwrite an HR-uploaded manual source_file unless force_regenerate=True.
+    if document_task is not None and not force_regenerate and is_manual_esign_upload(document_task):
+        logger.info(
+            "Preserving manual source_file on %s for %s; skipping statutory auto-generation.",
+            code,
+            candidate_name,
+        )
+        return {
+            "status": "skipped_manual_upload",
+            "mode": "manual_upload_preserved",
+            "doc_type": code,
+            "doc_type_display": document_task.get_doc_type_display(),
+            "task_id": str(document_task.id),
+            "task_status": document_task.status,
+            "zoho_request_id": document_task.zoho_request_id,
+            "zoho_document_id": document_task.zoho_document_id,
+        }
+
+    # Pre-flight guard — must exist before PDF gen + Zoho dispatch (blocks both
+    # generate_esign_documents(auto_send_statutory=True) and send_documents_for_esign).
+    form = getattr(candidate, "onboarding_form", None)
+    if not form or not form.has_required_esign_preflight_fields():
+        logger.info(
+            "Blocking auto-dispatch of %s for %s: missing pre-flight fields "
+            "(Gender, Permanent Address as per Aadhar, PAN, Father Name, Age, "
+            "Notice Period Probation/Confirmation).",
+            code,
+            candidate_name,
+        )
+        if document_task is None:
+            document_task, _ = DocumentEsignTask.objects.get_or_create(
+                job_application=candidate,
+                doc_type=code,
+                defaults={"generated_at": timezone.now()},
+            )
+        if not getattr(document_task, "source_file", None):
+            create_task(
+                candidate,
+                "Complete pre-flight fields for statutory e-sign",
+                description=(
+                    "Update the Onboarding Form with: Gender, Permanent Address (as per Aadhar), "
+                    "PAN, Father Name, Age, Notice Period (On Probation), Notice Period "
+                    "(Post-Confirmation). These are required before auto-generating/sending "
+                    "statutory documents to Zoho Sign."
+                ),
+                due_date=timezone.now().date() + timezone.timedelta(days=1),
+            )
+            document_task.status = "pending"
+            document_task.save(update_fields=["status"])
+        return {
+            "status": "ready_fallback",
+            "mode": "preflight_missing",
+            "doc_type": code,
+            "task_id": str(document_task.id),
+        }
+
+    if zoho_only and not has_zoho_creds:
+        raise ZohoSignDispatchError("Zoho Sign credentials are not configured.")
+    if zoho_only and not target_email:
+        raise ZohoSignDispatchError(
+            f"Candidate email is required to send {code} through Zoho Sign."
+        )
+
+    filename, pdf_bytes, _ = generate_statutory_document_pdf(
+        candidate,
+        doc_type=code,
+        reconfirmed_joining_date=reconfirmed_joining_date,
+        branch_address=branch_address,
+        extra_data=extra_data,
+        for_esign=True,
+        use_kyc_ocr=use_kyc_ocr,
+    )
+
+    if document_task is None:
+        document_task, _ = DocumentEsignTask.objects.get_or_create(
+            job_application=candidate,
+            doc_type=code,
+            defaults={"generated_at": timezone.now()},
+        )
+
+    existing_meta = dict(getattr(document_task, "source_meta", None) or {})
+    existing_meta.update(
+        {
+            "auto_generated": True,
+            "direct_zoho": True,
+            "generated_filename": filename,
+        }
+    )
+    document_task.source_meta = existing_meta
+    if not document_task.generated_at:
+        document_task.generated_at = timezone.now()
+    document_task.source_file.save(filename, ContentFile(pdf_bytes), save=False)
+
+    if not has_zoho_creds or not target_email:
+        document_task.status = "ready"
+        document_task.save()
+        return {
+            "status": "ready_fallback",
+            "mode": "local_pdf_generated",
+            "doc_type": code,
+            "filename": filename,
+            "task_id": str(document_task.id),
+            "zoho_request_id": document_task.zoho_request_id,
+            "zoho_document_id": document_task.zoho_document_id,
+        }
+
+    rects = _extract_statutory_signature_field_rects(
+        pdf_bytes, code, candidate_name=candidate_name
+    )
+    actions, role_map, expiration_days, reminder_period = _resolve_statutory_signatories(
+        candidate, code, recipient_email=target_email, role_overrides=role_overrides
+    )
+
+    label = _STATUTORY_REQUEST_LABELS.get(code) or document_task.get_doc_type_display()
+    resolved_request_name = request_name or f"{label} - {candidate_name}"
+    resolved_notes = notes or (
+        f"Dear {candidate_name},\n\n"
+        f"Please review and sign your Knowcraft Analytics {label}.\n\n"
+        f"Regards,\nTeam HR"
+    )
+
+    access_token = get_access_token()
+    headers = {"Authorization": f"Zoho-oauthtoken {access_token}"}
+
+    resp_data = _upload_pdf_attach_fields_and_submit(
+        headers=headers,
+        filename=filename,
+        pdf_bytes=pdf_bytes,
+        request_name=resolved_request_name,
+        actions=actions,
+        build_fields_fn=lambda act, doc_id: _build_statutory_zoho_action_fields(
+            act["action_id"],
+            doc_id,
+            rects,
+            role_map.get(act.get("signing_order"), "candidate"),
+        ),
+        expiration_days=expiration_days,
+        reminder_period=reminder_period,
+        notes=resolved_notes,
+        is_quicksend=is_quicksend,
+    )
+
+    req_payload = resp_data.get("requests") or {}
+    request_id = req_payload.get("request_id")
+    doc_ids = req_payload.get("document_ids") or []
+    doc_id = doc_ids[0].get("document_id") if doc_ids else None
+    if zoho_only and (not request_id or not doc_id):
+        raise ZohoSignDispatchError(
+            f"Zoho Sign did not return request/document IDs for {code}."
+        )
+
+    document_task.zoho_request_id = request_id
+    document_task.zoho_document_id = doc_id
+    document_task.status = "sent" if is_quicksend else "ready"
+    if is_quicksend:
+        document_task.sent_at = timezone.now()
+    document_task.raw_response = resp_data
+    document_task.source_meta["recipient_email"] = target_email
+    document_task.save()
+
+    logger.info(
+        "Direct Zoho e-sign dispatched %s for %s (request_id=%s)",
+        code,
+        candidate_name,
+        request_id,
+    )
+
+    return {
+        "status": "success",
+        "mode": "zoho_sign_pdf_direct",
+        "doc_type": code,
+        "doc_type_display": document_task.get_doc_type_display(),
+        "filename": filename,
+        "task_id": str(document_task.id),
+        "zoho_request_id": request_id,
+        "zoho_document_id": doc_id,
+        "task_status": document_task.status,
+        "response": resp_data,
+    }
+
+
+def send_statutory_documents_to_zoho(
+    candidate,
+    doc_types=None,
+    include_bond=None,
+    is_quicksend=True,
+    zoho_only=False,
+    role_overrides=None,
+    branch_address=None,
+    extra_data=None,
+    reconfirmed_joining_date=None,
+    use_kyc_ocr=True,
+    force_resend=False,
+    force_regenerate=False,
+):
+    """
+    Dispatch multiple Statutory Documents directly to Zoho Sign for a candidate.
+    Skips documents already in sent/viewed/signed/completed unless force_resend=True.
+    """
+    from onboarding.models import DocumentEsignTask
+    from .esign_tasks import is_bond_applicable
+
+    ordered_defaults = ["SA", "NDA", "ISMS_1", "ISMS_2"]
+    if include_bond is None:
+        include_bond = is_bond_applicable(candidate)
+    if include_bond:
+        ordered_defaults.append("BOND")
+
+    if doc_types:
+        targets = []
+        for raw_dt in doc_types:
+            dt = str(raw_dt).strip().upper()
+            if dt and dt in STATUTORY_DIRECT_DOC_TYPES and dt not in targets:
+                targets.append(dt)
+    else:
+        targets = ordered_defaults
+
+    results = []
+    for code in targets:
+        task, _ = DocumentEsignTask.objects.get_or_create(
+            job_application=candidate,
+            doc_type=code,
+            defaults={"generated_at": timezone.now()},
+        )
+        if not force_resend and task.status in ("sent", "reminded", "viewed", "signed", "completed"):
+            results.append(
+                {
+                    "doc_type": code,
+                    "doc_type_display": task.get_doc_type_display(),
+                    "status": "skipped_existing",
+                    "task_status": task.status,
+                    "task_id": str(task.id),
+                    "zoho_request_id": task.zoho_request_id,
+                    "zoho_document_id": task.zoho_document_id,
+                }
+            )
+            continue
+
+        if not force_resend and not force_regenerate and is_manual_esign_upload(task):
+            results.append(
+                {
+                    "doc_type": code,
+                    "doc_type_display": task.get_doc_type_display(),
+                    "status": "skipped_manual_upload",
+                    "mode": "manual_upload_preserved",
+                    "task_status": task.status,
+                    "task_id": str(task.id),
+                    "zoho_request_id": task.zoho_request_id,
+                    "zoho_document_id": task.zoho_document_id,
+                }
+            )
+            continue
+
+        try:
+            res = send_statutory_document_to_zoho(
+                candidate=candidate,
+                doc_type=code,
+                document_task=task,
+                reconfirmed_joining_date=reconfirmed_joining_date,
+                branch_address=branch_address,
+                extra_data=extra_data,
+                is_quicksend=is_quicksend,
+                zoho_only=zoho_only,
+                role_overrides=role_overrides,
+                use_kyc_ocr=use_kyc_ocr,
+                force_regenerate=force_regenerate,
+            )
+            results.append(res)
+        except Exception as exc:
+            results.append(
+                {
+                    "doc_type": code,
+                    "doc_type_display": task.get_doc_type_display(),
+                    "status": "error",
+                    "error": str(exc),
+                    "task_id": str(task.id),
+                }
+            )
+
+    return results
 
 
 def send_undertaking_signoff(app):

@@ -9,10 +9,33 @@ def log_salary_annexure_history(annexure, action, user=None, remarks=None):
         snapshot=get_annexure_snapshot(annexure)
     )
 
+
+def log_offer_letter_history(offer_doc, action, user=None, remarks=None):
+    from onboarding.models import OfferLetterHistory
+
+    OfferLetterHistory.objects.create(
+        offer_document=offer_doc,
+        version=getattr(offer_doc, "version", 1) or 1,
+        action=action,
+        performed_by=user,
+        remarks=remarks,
+        snapshot={
+            "version": getattr(offer_doc, "version", 1) or 1,
+            "status": getattr(offer_doc, "status", "draft"),
+            "zoho_document_id": getattr(offer_doc, "zoho_document_id", None),
+            "notes": getattr(offer_doc, "notes", None),
+            "offer_fields": getattr(offer_doc, "offer_fields", None) or {},
+        },
+    )
+
+
 def get_annexure_snapshot(annexure):
     return {
         "annexure": {
             "designation": annexure.designation,
+            "department": getattr(annexure, "department", None),
+            "grade": getattr(annexure, "grade", None),
+            "pf_mode": getattr(annexure, "pf_mode", None),
             "effective_from": str(annexure.effective_from),
             "gross_monthly": str(annexure.gross_monthly),
             "ctc_annual": str(annexure.ctc_annual),
@@ -20,6 +43,7 @@ def get_annexure_snapshot(annexure):
             "status": annexure.status,
             "revision_count": annexure.revision_count,
             "notes": annexure.notes,
+            "custom_annexure_notes": getattr(annexure, "custom_annexure_notes", None),
             "rejection_reason": annexure.rejection_reason,
             "basic_da": str(annexure.basic_da),
             "basket_allowances": str(annexure.basket_allowances),

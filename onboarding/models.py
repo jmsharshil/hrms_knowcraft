@@ -377,6 +377,9 @@ class SalaryAnnexure(models.Model):
     )
 
     designation = models.CharField(max_length=255)
+    department = models.CharField(max_length=255, blank=True, null=True)
+    grade = models.CharField(max_length=10, blank=True, null=True)
+    pf_mode = models.CharField(max_length=30, blank=True, null=True)
     effective_from = models.DateField()
 
     gross_monthly = models.DecimalField(max_digits=12, decimal_places=2)
@@ -391,6 +394,10 @@ class SalaryAnnexure(models.Model):
 
     rejection_reason = models.TextField(blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
+    custom_annexure_notes = models.JSONField(blank=True, null=True)
+    candidate_portal_token = models.CharField(max_length=64, unique=True, blank=True, null=True, db_index=True)
+    candidate_portal_sent_at = models.DateTimeField(blank=True, null=True)
+    candidate_responded_at = models.DateTimeField(blank=True, null=True)
 
     revision_count = models.PositiveIntegerField(default=0)
 
@@ -522,6 +529,24 @@ class OfferDocument(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     signed_file = models.FileField(upload_to="signed_docs/", null=True, blank=True)
     raw_response = models.JSONField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    is_latest = models.BooleanField(default=True)
+    offer_fields = models.JSONField(blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_offer_documents",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_offer_documents",
+    )
 
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)
@@ -531,7 +556,46 @@ class OfferDocument(models.Model):
         ordering = ["-created_at"]
 
     def __str__(self):
-        return self.application.candidate_name
+        return f"{self.application.candidate_name} (v{self.version})"
+
+
+class OfferLetterHistory(models.Model):
+    ACTION_CHOICES = [
+        ("created", "Created"),
+        ("updated", "Updated"),
+        ("new_version", "New Version Saved"),
+        ("sent", "Sent"),
+        ("resent", "Resent"),
+        ("recalled", "Recalled"),
+        ("signed", "Signed"),
+        ("declined", "Declined"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    offer_document = models.ForeignKey(
+        OfferDocument,
+        on_delete=models.CASCADE,
+        related_name="history",
+    )
+    version = models.PositiveIntegerField(default=1)
+    action = models.CharField(max_length=25, choices=ACTION_CHOICES)
+    performed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    remarks = models.TextField(blank=True, null=True)
+    snapshot = models.JSONField(
+        help_text="Snapshot of editable offer letter fields at the time of action"
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.offer_document} - {self.action}"
 
 class DocuSignOffer(models.Model):
     STATUS_CHOICES = [
@@ -719,6 +783,26 @@ class OnboardingForm(models.Model):
     crafter_id = models.CharField(max_length=100, null=True, blank=True)
     emails_to_notify = models.TextField(null=True, blank=True)
     current_address = models.TextField(null=True, blank=True)
+    permanent_address_aadhar = models.TextField(
+        null=True, 
+        blank=True, 
+        verbose_name="Permanent Address (as per Aadhar)"
+    )
+    gender = models.CharField(
+        max_length=20, 
+        choices=[('Male', 'Male'), ('Female', 'Female'), ('Other', 'Other')],
+        null=True, 
+        blank=True
+    )
+    pan_number = models.CharField(max_length=10, null=True, blank=True, verbose_name="PAN Number")
+    father_name = models.CharField(max_length=255, null=True, blank=True)
+    age = models.PositiveIntegerField(null=True, blank=True)
+    notice_period_probation = models.CharField(
+        max_length=50, null=True, blank=True, verbose_name="Notice Period (On Probation)"
+    )
+    notice_period_confirmation = models.CharField(
+        max_length=50, null=True, blank=True, verbose_name="Notice Period (Post-Confirmation)"
+    )
     description = models.TextField(null=True, blank=True)
     custom_notes = models.TextField(null=True, blank=True)
 
@@ -735,6 +819,29 @@ class OnboardingForm(models.Model):
 
     def __str__(self):
         return f"Onboarding Form: {self.job_application.candidate_name}"
+
+    def has_required_esign_preflight_fields(self):
+        """
+        Return True only when ALL pre-flight personal fields are populated.
+        These are required by the statutory PDF templates (SA/NDA/BOND/ISMS_1/ISMS_2)
+        to avoid blank fields when auto-dispatching to Zoho Sign. HANDBOOK is excluded
+        from the pre-flight gate and treated as a manual-upload document.
+
+        Missing fields block auto-dispatch in send_statutory_document_to_zoho
+        (and therefore in generate_esign_documents and send_documents_for_esign).
+        Non-statutory and manual-upload flows (including HANDBOOK) are unaffected.
+        """
+        return all(
+            [
+                self.gender,
+                self.permanent_address_aadhar and str(self.permanent_address_aadhar).strip(),
+                self.pan_number and str(self.pan_number).strip(),
+                self.father_name and str(self.father_name).strip(),
+                self.age is not None,
+                self.notice_period_probation and str(self.notice_period_probation).strip(),
+                self.notice_period_confirmation and str(self.notice_period_confirmation).strip(),
+            ]
+        )
 
 
 class OnboardingFormAttachment(models.Model):

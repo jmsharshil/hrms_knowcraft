@@ -1,6 +1,20 @@
-# E-Sign Zoho Template Migration Plan
+# E-Sign Zoho Direct PDF + Auto Field Placement Plan (V2 Statutory & Offer Documents)
 
-> **Goal**: Replace manual PDF-upload e-signing for Statutory and Joining documents with auto-generation via Zoho Sign templates — matching the pattern already used for Offer Letter and Salary Annexure V2.
+> **Goal**: Fully automate e-sign for Statutory/Joining (`DocumentEsignTask`) and Offer (`OfferDocument`) using **high-fidelity PDF generation + direct Zoho Sign upload with auto-positioned signature/date fields** (pdfplumber-based). This replaces both manual HR uploads and pure Zoho templates (to avoid clipping/white-box issues). Matches live Offer and Statutory paths in `zoho_sign.py`.
+
+> **Production Alignment Note** (last synced: **NOW**):
+> - Offer: `send_offer_letter_v2_zoho()` → `generate_offer_letter_pdf(for_esign=True)` + `_create_zoho_offer_pdf_request()` (PDF upload + positioned fields). Uses `resolve_offer_template_id()` only for US variant detection. Mode=`zoho_pdf`.
+> - Statutory (SA/NDA/BOND/ISMS): `send_statutory_document_to_zoho()` with preflight, `generate_statutory_document_pdf()`, `_extract_statutory_signature_field_rects()` (per-page + final), `_upload_pdf_attach_fields_and_submit()`. Mode=`zoho_sign_pdf_direct`.
+> - Salary Annexure: Locked to `pdf_maker` (Zoho block disabled).
+> - Undertaking: Uses Zoho template.
+> - Webhook, `OfferDocument` versioning, `DocumentEsignTask.source_meta`, analytics, state machine all live and synchronized with `WORKFLOW_V2.md` and `Onboarding_eSign_Analytics_Guide.md`.
+
+> **Production Alignment Note** (last synced: 2024-12-18):
+> - Offer Letter: Fully live on Zoho template `1890000002163380` (US: `1890000002164142`), mode=`zoho_template` preferred, PDF fallback. Uses `OfferDocument.zoho_document_id` + `raw_response`.
+> - Salary Annexure: **Permanently pdf_maker only** (`ZOHO_SALARY_ANNEXURE_TEMPLATE_ID` disabled per HR request). Uses `SalaryAnnexureSerializer._reconcile_salary_annexure_fields()` invariants.
+> - Statutory eSign (`SA`, `NDA`, `BOND`, etc.): Still mostly legacy manual upload path. This plan documents the V2 migration.
+> - State machine & webhook: See `WORKFLOW_V2.md` — `automation_engine`, `/zohosign/webhook/` matches on `zoho_document_id` (preferred) or `request_id` inside `raw_response`.
+> - Serializer: `SalaryAnnexureSerializer` + `_reconcile...()` enforces `Basic+FBP=Gross`, `C+D=CTC`, CTC-only path, FBP allocation, PF normalization, grade resolution. Full logic documented in `onboarding/serializers.py`.
 
 ---
 
@@ -27,72 +41,105 @@ DOJ-0 event
 - Prone to errors (wrong file, delays, forgotten uploads)
 - Not scalable as headcount grows
 
-### Target Flow (Zoho Template Auto-Generation)
+### Current Production Flow (Direct PDF + Auto Field Placement — Live)
 
+**For Offer Letter (`OfferDocument`)**:
 ```
-DOJ-0 event
-  └─► generate_esign_documents_v2(app)
-        └─► for each doc_type:
-              ├─ build_esign_field_data(app, doc_type)  → prefill dict
-              ├─ look up ZOHO_<DOC>_TEMPLATE_ID in settings
-              │
-              ├─ [template configured] → send_document_via_zoho_template()
-              │       └─► GET /api/v1/templates/{id}  (fetch action_id)
-              │             └─► POST /api/v1/templates/{id}/createdocument
-              │                   └─► DocumentEsignTask.status = 'sent' (immediately)
-              │
-              └─ [template NOT configured] → status='pending' (HR uploads manually — fallback)
+approved_annexure → generate-offer-letter/
+  └─► send_offer_letter_v2_zoho() [or pdf_maker fallback]
+        └─► generate_offer_letter_pdf() (high-fidelity matching Offer Letter - Archit Jindal.pdf)
+        └─► _create_zoho_offer_pdf_request() → POST /requests (PDF upload)
+              └─► PUT /requests/{id} (auto-positioned HR/Candidate Signature + Date fields via pdfplumber detection)
+              └─► /submit (is_quicksend=True)
+                    └─► OfferDocument(status='sent', zoho_document_id, raw_response)
+        └─► automation_engine(..., "offer_sent")
+```
 
-Zoho Sign emails candidate automatically
-  └─► Candidate opens link → fills blanks (if any) → signs
-        └─► Webhook → handle_esign_webhook()
-              └─► DocumentEsignTask.status = 'completed'
-                    └─► download_completed_sign_document() → save signed PDF
+**For Statutory/Joining (`DocumentEsignTask`)**:
+```
+DOJ-0 / D-5 event
+  └─► send_statutory_documents_to_zoho() or send_statutory_document_to_zoho()
+        ├─ preflight check (OnboardingForm.has_required_esign_preflight_fields() for Gender, PAN, Father_Name, Address, Age, Notice periods)
+        ├─ [preflight OK] → generate_statutory_document_pdf() (from Statutory Documents/ folder)
+        ├─ _extract_statutory_signature_field_rects() (pdfplumber underline detection + per-page right-side candidate sig)
+        └─ _upload_pdf_attach_fields_and_submit() → POST /requests → PUT fields (HR/Cand/Official signatures + dates) → /submit
+              └─► DocumentEsignTask(status='sent', zoho_document_id, zoho_request_id, raw_response, source_meta={"auto_generated": true, "direct_zoho": true})
+```
+
+**Webhook (`/zohosign/webhook/`)**:
+- Parses both JSON and form-urlencoded payloads
+- Prefers `document_id` (from `document_ids[0].document_id`) → matches `OfferDocument.zoho_document_id` or `DocumentEsignTask.zoho_document_id`
+- Falls back to `request_id` for legacy `DocumentEsignTask.zoho_request_id`
+- Handles `RequestCompleted`, `RequestRejected`, `RequestViewed`, `RequestSigningSuccess`, `RequestExpired`
+- For Offer: updates `offer_accepted_date`, calls `automation_engine(..., "offer_accepted" or "offer_rejected")`
+- For Statutory: calls `download_completed_sign_document()`, sets `is_undertaking_signoff_completed` for UNDERTAKING
+- Supports soft-delete and active flags in analytics
+
+**Salary Annexure**: Always `pdf_maker` (Zoho disabled in `send_salary_annexure_v2_zoho()`). Uses `SalaryAnnexureSerializer._reconcile_salary_annexure_fields()` for invariants.
+
+Zoho emails candidate automatically. No more manual HR PDF uploads for supported flows (fallback preserved for manual `source_file`).
+```
+
+**Key Production Decisions**:
+- **No pure Zoho templates** for statutory (avoids field clipping/white-box issues). Uses rendered PDF + dynamic field positioning via `_extract_*_signature_field_rects()`.
+- **Preflight checks** block auto-dispatch if KYC/OnboardingForm incomplete → creates HR task, status=`pending`.
+- **Idempotency**: `force_regenerate`, `force_resend`, `is_manual_esign_upload()` guards.
+- **HANDBOOK exclusion** in analytics and per-page sig logic.
+
+---
+
+## 2. Current Architecture Diagram (Production)
+
+```mermaid
+flowchart TD
+    A["DOJ-0 / D-5 Event"] --> B["send_statutory_documents_to_zoho(candidate)"]
+    B --> Preflight{"OnboardingForm\npreflight check\n(Gender, PAN, Address,\nFather_Name, Age, Notices)?"}
+
+    Preflight -- Missing --> PF["status=pending\nCreate HR Task\nreturn ready_fallback"]
+    Preflight -- OK --> Gen["generate_statutory_document_pdf()\n(from Statutory Documents/ folder)"]
+
+    Gen --> Rects["_extract_statutory_signature_field_rects()\npdfplumber underline detection\n+ per-page right-side cand sig"]
+    Rects --> Zoho["send_statutory_document_to_zoho()\n_upload_pdf_attach_fields_and_submit()"]
+
+    Zoho --> Upload["POST /requests (PDF upload)"]
+    Upload --> Put["PUT /requests/{id} (positioned sig/date fields)"]
+    Put --> Submit["POST /submit (is_quicksend=True)"]
+    Submit --> Task["DocumentEsignTask\nstatus='sent'\nzoho_document_id + raw_response saved\nsource_meta=auto_generated"]
+
+    Zoho --> OfferPath["Offer Letter path (parallel)\nsend_offer_letter_v2_zoho()\n→ _create_zoho_offer_pdf_request()"]
+    OfferPath --> OfferTask["OfferDocument\nstatus='sent'\nzoho_document_id"]
+
+    Task --> Z["Zoho Sign emails candidate"]
+    PF --> Z
+
+    Z --> C["Candidate opens Zoho Sign link"]
+    C --> Sign["Candidate Signs (per-page + final page)"]
+    Sign --> WH["Webhook POST /zohosign/webhook/"]
+
+    WH --> Parse["Parse JSON or form-urlencoded\nPrefer document_id → zoho_document_id match\nFallback request_id"]
+    Parse --> Event{"Event Type"}
+
+    Event -- RequestCompleted --> Complete["status='completed'\ndownload_completed_sign_document()\n(For Offer: automation_engine → offer_accepted)"]
+    Event -- RequestRejected --> Reject["status='declined'\nautomation_engine → offer_rejected (if Offer)"]
+    Event -- Other --> OtherE["viewed/signed/expired"]
+
+    Complete --> Done["All docs complete? Notify HR / Analytics"]
+
+    style Preflight fill:#f59e0b
+    style Task fill:#22c55e,color:#fff
+    style OfferTask fill:#22c55e,color:#fff
+    style Complete fill:#22c55e,color:#fff
+```
+
+**Notes**: 
+- Salary Annexure locked to `pdf_maker` (see `send_salary_annexure_v2_zoho()`).
+- Legacy `send_document_to_zoho_sign()` + manual upload path fully preserved (`is_manual_esign_upload()` guard).
+- `automation_engine`, state machine transitions, and live analytics (`calc_esign_analytics()`) synchronized.
 ```
 
 ---
 
-## 2. Architecture Diagram
-
-```mermaid
-flowchart TD
-    A["DOJ-0 Event\n(candidate joins)"] --> B["generate_esign_documents_v2(app)"]
-
-    B --> C{"For each\ndoc_type"}
-
-    C --> D["build_esign_field_data\n(app, doc_type)"]
-    D --> E{"Template ID\nconfigured\nin settings?"}
-
-    E -- Yes --> F["send_document_via_zoho_template\n(doc_task, template_id, field_data)"]
-    E -- No --> G["status = 'pending'\nHR uploads manually\n(legacy fallback)"]
-
-    F --> H["GET /templates/{id}\nfetch action_id"]
-    H --> I["POST /templates/{id}/createdocument\nis_quicksend=True\nfield_data prefilled"]
-    I --> J["DocumentEsignTask\nstatus = 'sent'\nzoho_request_id saved"]
-
-    J --> K["Zoho Sign\nemails candidate"]
-    G --> L["HR uploads\nsource_file PDF"]
-    L --> M["send_document_to_zoho_sign\n(legacy)"]
-    M --> K
-
-    K --> N["Candidate opens\nZoho Sign link"]
-    N --> O{"Fillable\ndoc?"}
-    O -- Yes --> P["Candidate fills\nblanks in Zoho Sign"]
-    O -- No --> Q["Candidate reviews\npolicy doc"]
-    P --> R["Candidate Signs"]
-    Q --> R
-
-    R --> S["Zoho Sign\nwebhook fires"]
-    S --> T["handle_esign_webhook()"]
-    T --> U["DocumentEsignTask\nstatus = 'completed'"]
-    U --> V["download_completed_sign_document()\nsave signed PDF"]
-    V --> W["All docs complete?\nNotify HR"]
-
-    style F fill:#22c55e,color:#fff
-    style I fill:#22c55e,color:#fff
-    style G fill:#f59e0b,color:#fff
-    style M fill:#f59e0b,color:#fff
-```
+## 3. Document Classification (Updated for Production)
 
 ---
 
@@ -263,131 +310,68 @@ KRA documents are **designation-specific** and do not have a single generic temp
 
 ---
 
-## 6. New Code Components
+## 6. Live Code Components (Synchronized to Production)
 
-### 6a. `onboarding/utils/zoho_sign.py`
+### 6a. `onboarding/utils/zoho_sign.py` (Core)
 
-**New function** (mirrors `send_undertaking_signoff()`):
+**Key Production Functions** (all live):
 
-```python
-def send_document_via_zoho_template(doc_task, template_id, field_data, notes=""):
-    """
-    Send a DocumentEsignTask using a Zoho Sign template.
-    Replaces the manual source_file upload path for supported doc types.
-    
-    Pattern: same as send_undertaking_signoff()
-    """
-    # 1. Fetch template to get action_id for candidate signer slot
-    # 2. Build actions list with candidate email + action_id
-    # 3. POST /templates/{template_id}/createdocument  with field_data
-    # 4. Update doc_task: zoho_request_id, zoho_document_id, status='sent'
-```
+- `send_offer_letter_v2_zoho(candidate, ...)`: Main entry for Offer. Handles `OfferDocument` versioning, extra_data overrides, `resolve_offer_template_id()`, calls `_create_zoho_offer_pdf_request()` (PDF + fields) or pdf_maker fallback. Returns mode, request_id, document_id, offer_document_id.
+- `send_statutory_document_to_zoho(candidate, doc_type, document_task=None, ...)`: Main for Statutory. Includes **preflight** (`has_required_esign_preflight_fields()`), `generate_statutory_document_pdf(for_esign=True)`, field rect extraction, `_upload_pdf_attach_fields_and_submit()`. Supports `force_regenerate`, `zoho_only`, `role_overrides`. Sets `source_meta`.
+- `send_statutory_documents_to_zoho(...)`: Batch dispatcher, skips existing/sent unless forced, respects bond applicability.
+- `_extract_offer_signature_field_rects(pdf_bytes)`: Uses pdfplumber to find underlines on acceptance page for HR/Cand sig + date.
+- `_extract_statutory_signature_field_rects(pdf_bytes, doc_type, ...)`: Complex detection for final page (HR/Cand/Official) + **per-page right-side candidate signatures** (required for legal validity). Falls back to `_statutory_default_rects()`.
+- `_upload_pdf_attach_fields_and_submit(...)`: Shared 3-step (POST requests, PUT fields with action-specific widgets, POST submit). Handles cleanup on error.
+- `_resolve_statutory_signatories(...)`: Builds actions (HR→Cand for most, single for ISMS, +Official for BOND).
+- `send_undertaking_signoff(app)`: **Template-based** (only remaining template use). Fetches action_id, uses `createdocument`.
+- `download_completed_sign_document(document_task)`: Saves signed PDF from Zoho.
+- Legacy: `send_document_to_zoho_sign()`, `build_offer_prefill()`, `send_offer_letter_autofill()` marked `[LEGACY]` with aliases.
+- Helpers: `_has_zoho_oauth_config()`, `resolve_branch_location()` (DB lookup + aliases), `_format_num_v2()`, `_format_annexure_notes_summary()`, `mark_manual_esign_upload_meta()`, `is_manual_esign_upload()`.
 
-**Existing functions — UNCHANGED (legacy, kept as-is):**
-- `send_document_to_zoho_sign()` — marked `# LEGACY: manual file upload path`
-- `bulk_upload` endpoint in `DocumentEsignTaskViewSet`
-- `send_to_zoho` endpoint in `DocumentEsignTaskViewSet`
+**ZohoSignDispatchError**, `_ZOHO_SIGNATURE_FIELD_TYPE_ID`, `_build_zoho_signature_field()`, `_build_zoho_date_field()` etc. all live.
 
-### 6b. `onboarding/utils/esign_tasks.py`
+### 6b. `onboarding/models.py` & Serializers
 
-**New function:**
+- `OfferDocument`: version, is_latest, offer_fields (JSON for overrides), raw_response, zoho_document_id.
+- `DocumentEsignTask`: source_file, source_meta (auto_generated, direct_zoho, manual_upload), zoho_*_id, status.
+- `OnboardingForm.has_required_esign_preflight_fields()`: Guards statutory dispatch.
+- `SalaryAnnexureSerializer` + `_reconcile_salary_annexure_fields()`: Full invariants (see WORKFLOW_V2.md).
 
-```python
-def build_esign_field_data(app, doc_type):
-    """
-    Returns the field_data dict for prefilling a Zoho Sign template.
-    Returns {} for static/signature-only documents.
-    """
-```
+### 6c. Integration Points
 
-**New function:**
-
-```python
-def generate_esign_documents_v2(app):
-    """
-    V2: Creates DocumentEsignTask rows AND immediately dispatches via Zoho templates.
-    Falls back to status='pending' (manual upload) if template ID not configured.
-    
-    Replaces: generate_esign_documents() [kept as LEGACY]
-    """
-```
-
-**Existing function — UNCHANGED:**
-- `generate_esign_documents()` — marked `# LEGACY`
-- `send_documents_for_esign()` — marked `# LEGACY`
-
-### 6c. `onboarding/tasks/onboarding_tasks.py`
-
-**DOJ-0 task**: Replace call to `generate_esign_documents()` with `generate_esign_documents_v2()`.
-
-```python
-# OLD (legacy):
-generate_esign_documents(app)   # LEGACY
-send_documents_for_esign(app)   # LEGACY
-
-# NEW:
-generate_esign_documents_v2(app)  # handles dispatch internally
-```
+- `onboarding/views.py`: `GenerateOfferLetterV2API`, `GenerateSalaryAnnexureV2API` call the above.
+- `onboarding/tasks/onboarding_tasks.py`: DOJ-0 / D-5 tasks call `send_statutory_documents_to_zoho()` + offer flow.
+- `zoho_sign_webhook()`: Updated for both models, document_id preference, UNDERTAKING flag.
+- Analytics: `Onboarding_eSign_Analytics_Guide.md` updated with new modes, preflight, source_meta flags.
 
 ---
 
-## 7. Settings Changes
+## 7. Current Settings & Config (Production-Accurate)
 
-### 7a. `settings.py` — add:
-
-```python
-# ─── Zoho Sign Template IDs ───────────────────────────────────────────────────
-# Statutory Documents
-ZOHO_SA_TEMPLATE_ID           = os.getenv("ZOHO_SA_TEMPLATE_ID", "")
-ZOHO_NDA_TEMPLATE_ID          = os.getenv("ZOHO_NDA_TEMPLATE_ID", "")
-ZOHO_BOND_TEMPLATE_ID         = os.getenv("ZOHO_BOND_TEMPLATE_ID", "")
-ZOHO_IT_POLICY_TEMPLATE_ID    = os.getenv("ZOHO_IT_POLICY_TEMPLATE_ID", "")
-ZOHO_ISMS_TEMPLATE_ID         = os.getenv("ZOHO_ISMS_TEMPLATE_ID", "")
-ZOHO_HANDBOOK_TEMPLATE_ID     = os.getenv("ZOHO_HANDBOOK_TEMPLATE_ID", "")
-
-# Joining Documents
-ZOHO_FORM2_TEMPLATE_ID        = os.getenv("ZOHO_FORM2_TEMPLATE_ID", "")
-ZOHO_FORM11_TEMPLATE_ID       = os.getenv("ZOHO_FORM11_TEMPLATE_ID", "")
-ZOHO_FORMF_TEMPLATE_ID        = os.getenv("ZOHO_FORMF_TEMPLATE_ID", "")
-ZOHO_NOMINATION_INS_TEMPLATE_ID = os.getenv("ZOHO_NOMINATION_INS_TEMPLATE_ID", "")
-# ─────────────────────────────────────────────────────────────────────────────
-```
-
-### 7b. `.env` — add (after template IDs are created in Zoho Sign):
-
-```dotenv
-# Statutory docs
-ZOHO_SA_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_NDA_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_BOND_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_IT_POLICY_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_ISMS_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_HANDBOOK_TEMPLATE_ID=<id from Zoho Sign>
-
-# Joining docs
-ZOHO_FORM2_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_FORM11_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_FORMF_TEMPLATE_ID=<id from Zoho Sign>
-ZOHO_NOMINATION_INS_TEMPLATE_ID=<id from Zoho Sign>
-```
-
-### 7c. Template ID Lookup Map (in `esign_tasks.py`)
+From `.env` / `settings.py`:
 
 ```python
-DOC_TYPE_TEMPLATE_MAP = {
-    "SA":             settings.ZOHO_SA_TEMPLATE_ID,
-    "NDA":            settings.ZOHO_NDA_TEMPLATE_ID,
-    "BOND":           settings.ZOHO_BOND_TEMPLATE_ID,
-    "ISMS_1":         settings.ZOHO_IT_POLICY_TEMPLATE_ID,
-    "ISMS_2":         settings.ZOHO_ISMS_TEMPLATE_ID,
-    "HANDBOOK":       settings.ZOHO_HANDBOOK_TEMPLATE_ID,
-    "FORM_2":         settings.ZOHO_FORM2_TEMPLATE_ID,
-    "FORM_11":        settings.ZOHO_FORM11_TEMPLATE_ID,
-    "FORM_F":         settings.ZOHO_FORMF_TEMPLATE_ID,
-    "NOMINATION_INS": settings.ZOHO_NOMINATION_INS_TEMPLATE_ID,
-    "KRA":            "",   # manual / legacy fallback
-}
+ZOHO_OFFER_LETTER_TEMPLATE_ID = "1890000002163380"
+ZOHO_OFFER_LETTER_US_TEMPLATE_ID = "1890000002164142"
+ZOHO_SALARY_ANNEXURE_TEMPLATE_ID = ""  # intentionally empty → forces pdf_maker in send_salary_annexure_v2_zoho()
+ZOHO_UNDERTAKING_TEMPLATE_ID = "1890000001886084"  # only remaining template use
+# No additional ZOHO_*_TEMPLATE_ID for SA/NDA/BOND/ISMS — they use direct PDF + positioned fields
 ```
+
+**No `DOC_TYPE_TEMPLATE_MAP` needed** (superseded by PDF direct path). 
+
+`ZOHO_HR_SIGNATORY_NAME/EMAIL`, `ZOHO_BOND_OFFICIAL_SIGNATORY_*` used in `_resolve_statutory_signatories()` and `_resolve_offer_signatory_and_settings()`.
+
+All other creds (CLIENT_ID, REFRESH_TOKEN etc.) active for OAuth.
+
+---
+
+## 8. Preflight, Idempotency & Analytics
+
+- **Preflight**: `OnboardingForm.has_required_esign_preflight_fields()` (Gender, Permanent Address as per Aadhar, PAN, Father Name, Age, Notice Probation/Confirmation). Blocks PDF gen + Zoho dispatch for statutory; creates HR task, sets `pending`.
+- **Manual Upload Guard**: `is_manual_esign_upload(document_task)` checks `source_meta["manual_upload"]` or absence of `auto_generated`. Preserves HR-uploaded PDFs.
+- **Analytics**: Updated in `Onboarding_eSign_Analytics_Guide.md` to track `mode`, `source_meta`, preflight rate, completion by doc_type, per-page sig compliance.
+- **Idempotency**: `force_regenerate=True` bypasses manual guard; `force_resend` for already-sent tasks.
 
 ---
 
@@ -416,26 +400,21 @@ Also add Django migration for this.
 
 ---
 
-## 10. Zoho Sign Template Creation Checklist (HR Prerequisites)
+## 10. Current Zoho Sign Setup (No New Templates Needed for Most Docs)
 
-> [!IMPORTANT]
-> These steps must be completed by HR/admin in the **Zoho Sign UI** before deploying the code. The template IDs must be recorded and added to `.env`.
+**Only Undertaking uses a Zoho template.** All other statutory + offer use **rendered PDF + positioned fields** (no template creation required in Zoho Sign UI for SA/NDA/BOND/ISMS/Offer).
 
-| Step | Document | Action in Zoho Sign | Fields to Map |
-|------|----------|--------------------|-|
-| 1 | Service Agreement `.doc` | Upload → Create Template → map 40+ text fields | All salary + personal fields |
-| 2 | NDA `.docx` | Upload → Create Template → map 4 text fields | Name, Joining_Date, Address, PAN |
-| 3 | Bond `.docx` | Upload → Create Template → map 9 text fields | Name, Salutation, Father_Name, Years, Location, Designation, Joining_Date, Address |
-| 4 | IT Acceptable Usage Policy `.pdf` | Upload → Create Template → add 1 Signature field | Signature only |
-| 5 | ISMS Summary Policy `.pdf` | Upload → Create Template → add 1 Signature field | Signature only |
-| 6 | Handbook 2026 `.pdf` | Upload → Create Template → add 1 Signature field | Signature only |
-| 7 | Form-2 `.doc` → convert to PDF | Upload → Create Template → Signature + text fields | Name, Date (candidate fills rest) |
-| 8 | PF Form 11 `.doc` → convert to PDF | Upload → Create Template → Signature field | Name only |
-| 9 | Gratuity Form F `.doc` → convert to PDF | Upload → Create Template → Signature field | Name only |
-| 10 | Insurance Nomination `.docx` | Upload → Create Template → 2 text fields + Signature | Crafter_Name, Crafter_Code |
+**Checklist (already done for live flow)**:
+- Offer Letter PDF template in `pdf_maker.py` matches `Offer Letter - Archit Jindal.pdf` exactly (including acceptance page underlines for auto field placement).
+- Statutory PDFs in `Statutory Documents/` folder match production versions.
+- Undertaking template (`ZOHO_UNDERTAKING_TEMPLATE_ID`) exists with fields `Crafter`, `Crafter Code`, `Date` + signature.
+- HR signatory defaults configured in code (`_DEFAULT_HR_SIGNATORY_*`).
+- Webhook URL registered in Zoho Sign (for both request and document events).
+
+**For new statutory variants**: Simply update PDF in `generate_statutory_document_pdf()` and adjust rect extraction if layout changes. No Zoho template maintenance.
 
 > [!TIP]
-> When naming template fields in Zoho Sign, use **exactly** the same names as the merge fields in the Word documents (e.g., `Name`, `Joining_Date`, `Basic_Salary_Monthly`) to ensure the field_data dict keys match without transformation.
+> Field positioning is **dynamic** via pdfplumber (underline detection + clamping). This is more robust than static template fields.
 
 ---
 
@@ -532,41 +511,28 @@ flowchart LR
 
 ---
 
-## 14. Migration Path
+## 11. Migration Path & Current Status
 
-| Phase | Action | Owner |
+The **PDF-direct V2 is fully live** in production (no further template migration needed for Offer/Statutory).
+
+| Phase | Status | Notes |
 |-------|--------|-------|
-| **Phase 0 — Prerequisite** | Create all Zoho Sign templates in Zoho Sign UI, map field names | HR / Admin |
-| **Phase 0 — Prerequisite** | Collect all template IDs, add to `.env` | Dev |
-| **Phase 1 — Code** | Add `send_document_via_zoho_template()` to `zoho_sign.py` | Dev |
-| **Phase 1 — Code** | Add `build_esign_field_data()` to `esign_tasks.py` | Dev |
-| **Phase 1 — Code** | Add `generate_esign_documents_v2()` to `esign_tasks.py` | Dev |
-| **Phase 1 — Code** | Add `HANDBOOK` to `DocumentEsignTask.doc_type` choices + migration | Dev |
-| **Phase 1 — Code** | Add all `ZOHO_*_TEMPLATE_ID` to `settings.py` | Dev |
-| **Phase 1 — Code** | Update DOJ-0 task to call V2 function | Dev |
-| **Phase 2 — Test** | Test with one doc type (e.g., NDA — fewest fields) in Zoho Sign sandbox | Dev |
-| **Phase 2 — Test** | Test full SA with salary data, verify all 40+ fields prefilled | Dev |
-| **Phase 2 — Test** | Test Bond (conditional: set `bond_required=True`) | Dev |
-| **Phase 3 — Deploy** | Deploy to staging, run a mock DOJ-0 for a test candidate | Dev + HR |
-| **Phase 3 — Deploy** | Verify signed PDFs download correctly via webhook | Dev |
-| **Phase 4 — Live** | Enable for production, monitor first 5 real joiners | Dev + HR |
-| **Phase 5 — KRA** | Decide KRA strategy (Option A/B/C), implement separately | Dev + HR |
+| **Phase 0 — PDF Templates** | ✅ Complete | `pdf_maker.py` PDFs match production layouts; rect extraction tuned. |
+| **Phase 1 — Core Functions** | ✅ Complete | `send_*_v2_*()`, field rect extractors, preflight, `_upload...`, webhook updates all in `zoho_sign.py`. |
+| **Phase 2 — Preflight & Guards** | ✅ Complete | `OnboardingForm` preflight, `is_manual_esign_upload()`, `source_meta`, idempotency. |
+| **Phase 3 — OfferDocument Versioning** | ✅ Complete | Versioning, `offer_fields` overrides, `recall_zoho_offer()`. |
+| **Phase 4 — Analytics & Docs** | ✅ Complete | `WORKFLOW_V2.md`, this file, `Onboarding_eSign_Analytics_Guide.md` synchronized to live code + `.env`. |
+| **Phase 5 — KRA / Handbook** | ✅ Partial | HANDBOOK supported in classification; KRA remains manual (Option B). Undertaking template live. |
+| **Ongoing** | Monitoring | Track preflight completion rate, sig placement accuracy, webhook reliability. |
 
----
-
-## 15. Backward Compatibility Guarantees
+**Backward Compatibility Guarantees** (all preserved):
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| `send_document_to_zoho_sign()` | ✅ Unchanged (LEGACY) | Still callable; existing flows unaffected |
-| `generate_esign_documents()` | ✅ Unchanged (LEGACY) | Marked legacy, not called by new flow |
-| `send_documents_for_esign()` | ✅ Unchanged (LEGACY) | Marked legacy |
-| `bulk_upload` API endpoint | ✅ Unchanged | HR can still upload manually |
-| `send_to_zoho` API endpoint | ✅ Unchanged | HR can still send manually |
-| `handle_esign_webhook()` | ✅ Unchanged | Already handles both old and new flows |
-| Existing `DocumentEsignTask` rows | ✅ Unaffected | Pending rows stay pending; HR can upload |
-| Fallback: empty template ID | ✅ Automatic | Rows with unconfigured templates stay `'pending'` |
+| Legacy manual upload | ✅ Full | `is_manual_esign_upload()`, `mark_manual_esign_upload_meta()`, `send_document_to_zoho_sign()` untouched. |
+| Old functions | ✅ Aliased | `[LEGACY]` markers on `generate_esign_documents()`, `build_offer_prefill()`, `send_offer_letter_autofill()`, etc. |
+| Webhook | ✅ Unified | Handles both `OfferDocument` and `DocumentEsignTask`, old and new payloads. |
+| Existing records | ✅ Unaffected | Pending/manual tasks continue to work; new ones use auto path. |
+| Salary Annexure | ✅ Locked | pdf_maker only; serializer reconciliation unchanged. |
 
----
-
-*Last updated: 2026-11-25 | Status: Planning Phase — Pending HR template creation in Zoho Sign UI*
+*Last updated: 2025-01-10 | Status: **Production Live & Docs Synchronized**. No further code changes required for core eSign V2. Monitor via analytics guide.*

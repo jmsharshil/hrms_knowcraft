@@ -640,3 +640,147 @@ def calc_candidate_experience(apps_qs):
         "recent_feedbacks": recent_list,
     }
 
+
+# ──────────────────────────────────────────────────────────────
+# 11. ONBOARDING ESIGN ANALYTICS (New for Statutory Per-Page eSign Pipeline)
+# ──────────────────────────────────────────────────────────────
+def calc_esign_analytics(apps_qs):
+    """
+    Computes analytics for the statutory eSign pipeline (SA, NDA, BOND, ISMS, etc.).
+    Integrates with the new DocumentEsignTask model, preflight checks, bond_required flag,
+    and soft-delete aware querysets.
+    
+    Returns completion rates, preflight success, per-document breakdown, and business insights.
+    """
+    from onboarding.models import DocumentEsignTask, OnboardingForm
+    from django.db.models import Count, Q, Avg
+    from django.utils import timezone
+    from datetime import timedelta
+
+    # Only active applications (respects soft-delete is_active=True)
+    active_apps = apps_qs.filter(is_active=True)
+    total_apps = active_apps.count()
+    
+    if total_apps == 0:
+        return {
+            "total_documents": 0,
+            "completion_rate": 0,
+            "preflight_success_rate": 0,
+            "avg_completion_days": 0,
+            "bond_required_count": 0,
+            "by_type": [],
+            "status_breakdown": [],
+            "insights": []
+        }
+
+    # Get all esign tasks linked to these applications
+    esign_tasks = DocumentEsignTask.objects.filter(
+        job_application__in=active_apps
+    ).select_related('job_application')
+
+    total_tasks = esign_tasks.count()
+    completed = esign_tasks.filter(status='completed').count()
+    sent = esign_tasks.filter(status__in=['sent', 'viewed', 'signed', 'completed']).count()
+    
+    completion_rate = round((completed / sent * 100), 2) if sent > 0 else 0
+
+    # Preflight success (OnboardingForm.has_required_esign_preflight_fields())
+    preflight_success = 0
+    forms_with_preflight = OnboardingForm.objects.filter(
+        job_application__in=active_apps
+    )
+    if forms_with_preflight.exists():
+        successful_preflight = sum(1 for form in forms_with_preflight if form.has_required_esign_preflight_fields())
+        preflight_success = round((successful_preflight / forms_with_preflight.count()) * 100, 1)
+
+    # Average completion time for completed tasks
+    completed_tasks = esign_tasks.filter(
+        status='completed',
+        completed_at__isnull=False,
+        sent_at__isnull=False
+    )
+    avg_days = 0
+    if completed_tasks.exists():
+        avg_delta = completed_tasks.aggregate(
+            avg=Avg(F('completed_at') - F('sent_at'))
+        )['avg']
+        if avg_delta:
+            avg_days = round(avg_delta.total_seconds() / 86400, 1)
+
+    # Breakdown by document type
+    type_breakdown = (
+        esign_tasks.values('doc_type')
+        .annotate(
+            total=Count('id'),
+            completed_count=Count('id', filter=Q(status='completed')),
+            sent_count=Count('id', filter=Q(status__in=['sent', 'viewed', 'signed', 'completed'])),
+        )
+        .order_by('doc_type')
+    )
+
+    by_type = []
+    DOC_DISPLAY = dict(DocumentEsignTask.DOC_TYPE_CHOICES)
+    for item in type_breakdown:
+        t = item['doc_type']
+        total_t = item['total']
+        comp = item['completed_count']
+        sent_t = item['sent_count']
+        rate = round((comp / sent_t * 100), 2) if sent_t > 0 else 0
+        by_type.append({
+            "type": t,
+            "type_display": DOC_DISPLAY.get(t, t),
+            "sent": sent_t,
+            "completed": comp,
+            "total": total_t,
+            "completion_rate": rate,
+        })
+
+    # Overall status breakdown
+    status_breakdown = (
+        esign_tasks.values('status')
+        .annotate(count=Count('id'))
+        .order_by('-count')
+    )
+
+    status_list = []
+    for item in status_breakdown:
+        status_list.append({
+            "status": item['status'],
+            "count": item['count'],
+            "percent": round((item['count'] / total_tasks * 100), 1) if total_tasks else 0,
+        })
+
+    # Bond specific
+    bond_apps = active_apps.filter(bond_required=True).count()
+    bond_tasks = esign_tasks.filter(doc_type='BOND')
+    bond_completed_rate = 0
+    if bond_tasks.exists():
+        bond_completed = bond_tasks.filter(status='completed').count()
+        bond_sent = bond_tasks.filter(status__in=['sent','completed']).count()
+        bond_completed_rate = round((bond_completed / bond_sent * 100), 1) if bond_sent > 0 else 0
+
+    # Business insights (simple rules for non-tech users)
+    insights = []
+    if completion_rate < 75:
+        insights.append("Low overall completion rate - review document complexity or preflight data quality.")
+    if preflight_success < 80:
+        insights.append("Preflight check failures are high. Ensure HR completes PAN, address, and notice period fields in onboarding forms.")
+    if bond_completed_rate > 0 and bond_completed_rate < 70:
+        insights.append("Employment Bond completion is low. Consider revising terms or adding candidate explanations.")
+    if avg_days > 5:
+        insights.append("Documents are taking too long to complete. Set up automated reminders in Zoho Sign.")
+
+    return {
+        "total_documents": total_tasks,
+        "total_applications": total_apps,
+        "completion_rate": completion_rate,
+        "preflight_success_rate": preflight_success,
+        "avg_completion_days": avg_days,
+        "bond_required_count": bond_apps,
+        "bond_completion_rate": bond_completed_rate,
+        "by_type": by_type,
+        "status_breakdown": status_list,
+        "insights": insights,
+        "note": "HANDBOOK documents are excluded from auto eSign dispatch and preflight checks (manual process only). All metrics respect is_active/soft-delete filters."
+    }
+

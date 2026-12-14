@@ -150,6 +150,9 @@ class JoiningCheckAndJourneyTests(TestCase):
         self.assertEqual(milestones["reporting_manager_assigned"]["detail"], "Jane Doe (jane@knowcraft.in)")
         self.assertEqual(milestones["reporting_manager_assigned"]["emails_sent"], "jane@knowcraft.in")
 
+        self.assertIn("it_ticket_closed", milestones)
+        self.assertEqual(milestones["it_ticket_closed"]["label"], "Day +90 — Onboarding Process Completed")
+
     def test_onboarding_journey_milestones_pending_when_empty(self):
         """Verify milestones are completed=False when fields are empty."""
         self.candidate.hod_name = None
