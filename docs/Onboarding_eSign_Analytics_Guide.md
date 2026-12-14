@@ -1,83 +1,74 @@
-# Onboarding eSign Analytics Guide
+# Onboarding eSign & Analytics Guide
 
-**Version:** 2.0  
-**Date:** December 2024  
-**Prepared for:** Clients, HR, and Business Stakeholders  
-**Prepared by:** HRMS Development Team
+**Version:** 2.1  
+**Prepared for:** Clients, HR, and Engineering Stakeholders  
+**Prepared by:** HRMS Development Team  
 
-**Note:** This guide has been fully synchronized with the live `esign_stats` schema returned by `/api/dashboard/` (powered by `calc_esign_analytics()`). It now reflects production behavior including per-document completion rates, bond-specific metrics, preflight success rate, HANDBOOK exclusion, soft-delete handling, and stage passthrough rates. All examples and tables match the current serializer and analytics implementation.  
+**Note:** Synchronized with live `calc_esign_analytics()` (`dashboard/utils.py`), `DocumentEsignTaskViewSet` (`onboarding/views.py`), `esign_tasks.py`, `onboarding_tasks.py`, and `zoho_sign.py`.
 
 ---
 
 ## Executive Summary
 
-This document provides a clear, non-technical explanation of the **Onboarding eSign Analytics** data available through the HRMS Dashboard and Analytics API. 
-
-The onboarding eSign (electronic signature) feature automates the sending and tracking of critical employment documents that new hires must sign digitally using **Zoho Sign**. This includes Service Agreements, NDAs, Employment Bonds, ISMS policies, and more.
-
-The analytics help you understand:
-- How efficiently candidates complete the document signing process
-- Where bottlenecks occur in onboarding
-- Completion rates for different document types
-- Overall effectiveness of your digital onboarding pipeline
-
-All metrics are presented in simple business language with real-world examples. Technical terms are explained in plain English.
+This guide explains:
+1. How **manual eSign document upload** and **opt-in statutory auto-eSign generation** safely coexist without affecting working flows.
+2. How the **Onboarding eSign Analytics** (`esign_stats`) and pipeline metrics are calculated across the HRMS Dashboard (`GET /api/dashboard/` and role analytics endpoints).
 
 ---
 
-## 1. What is Onboarding eSign?
+## 1. Onboarding eSign Flows (Manual Upload vs. Opt-In Auto Statutory)
 
-When a candidate accepts an offer and moves into the onboarding phase, the system automatically prepares and sends several important legal and policy documents for their digital signature.
+### Document Types (`DocumentEsignTask.DOC_TYPE_CHOICES`)
 
-### Documents Included:
-- **Service Agreement (SA)**: Main employment contract
-- **NDA (Non-Disclosure Agreement)**: Protects company confidential information
-- **Employment Bond** (only if the job requires it): Agreement to stay for a certain period
-- **ISMS Policies** (Parts 1 & 2): Information Security policies
-- **Employee Handbook**: Company rules and guidelines (treated differently – manual upload)
-- **Other Forms**: Form 2, KRA (Key Result Areas), IT Asset confirmation, etc.
+| Code | Display Name | Statutory Auto-eSign? | Preflight Required? | Notes |
+|---|---|---|---|---|
+| `SA` | Service Agreement | Opt-in / Yes | Yes (auto mode) | Dual signer (HR → Candidate) + per-page sigs |
+| `NDA` | Non-Disclosure Agreement | Opt-in / Yes | Yes (auto mode) | Dual signer (HR → Candidate) + per-page sigs |
+| `BOND` | Employment Bond | Opt-in / Conditional | Yes (auto mode) | Only if `bond_required=True` or non-empty InterviewFeedback bond |
+| `ISMS_1` | ISMS Policy Part 1 | Opt-in / Yes | Yes (auto mode) | Candidate signer + per-page sigs |
+| `ISMS_2` | ISMS Policy Part 2 | Opt-in / Yes | Yes (auto mode) | Candidate signer + per-page sigs |
+| `FORM_2`, `NOMINATION_INS`, `KRA`, `FORM_F`, `FORM_11`, `IT_ASSET` | Onboarding Forms / KRA / IT Asset | **No (Manual upload)** | No | HR uploads PDF manually via UI / `/api/esign-docs/bulk-upload/` |
+| `UNDERTAKING` | Undertaking Sign-off Document | Template (`DOJ+5`) | No | Sent via `send_undertaking_signoff()` template or manual upload |
+| `HANDBOOK` | Employee Handbook | **No (Excluded)** | No | Excluded from auto-eSign (`STATUTORY_DIRECT_DOC_TYPES`) |
 
-### Key Improvements in the New System:
-- **Per-page signature fields**: The system intelligently places "Candidate Signature (Page X)" boxes on *every page* of statutory documents using smart PDF analysis (no more guessing where to sign).
-- **Preflight Checks**: Before sending documents, the system verifies that all required personal information (PAN number, permanent address, father's name, age, notice period details, gender) is complete. If missing, it creates a task for HR instead of failing silently.
-- **Smart Exclusions**: The Employee Handbook is **not** auto-sent via eSign (it's handled manually).
-- **Idempotency Protection**: Prevents duplicate documents from being sent if already processed.
-- **Soft Delete & Data Integrity**: Deleted or inactive records are hidden but preserved for accurate historical reporting.
+### Manual Upload Protection & Isolation
 
-These features ensure higher completion rates and fewer errors.
+To guarantee that auto-eSign generation **never disrupts or overwrites** manual eSign uploads:
+- **DOJ-0 Scheduled Automation (`onboarding_tasks.py`)**: Calls `generate_esign_documents(app, auto_send_statutory=False)` and `send_documents_for_esign(app, auto_send_statutory=False)`, creating `pending` rows + HR upload tasks without auto-generating or blocking manual flows.
+- **Manual Upload Tagging (`mark_manual_esign_upload_meta`)**: Uploading any `source_file` via `POST /api/esign-docs/`, `PATCH / PUT /api/esign-docs/{id}/`, or `POST /api/esign-docs/bulk-upload/` sets `source_meta = {"manual_upload": true, "auto_generated": false, "direct_zoho": false}` while preserving non-auto keys (such as `IT_ASSET` serial/model).
+- **`send-to-zoho` & `send-all-to-zoho`**:
+  - `POST /api/esign-docs/{id}/send-to-zoho/` always dispatches manually uploaded PDFs via `send_document_to_zoho_sign()`. Pending statutory tasks without an uploaded file require explicit `auto_generate: true` (otherwise returning `400`).
+  - `POST /api/esign-docs/send-all-to-zoho/` sends **only** uploaded `status="ready"` documents by default. Pending statutory tasks are only auto-generated when `include_auto_statutory: true` (or `auto_generate: true`) is explicitly passed.
+- **Overwrite Guard in Direct Statutory Dispatch**: `POST /api/application/{id}/send-statutory-esign/` and `POST /api/esign-docs/send-statutory/` return `"status": "skipped_manual_upload"` for any task that already has a manually uploaded `source_file` unless `force_regenerate: true` is passed.
+
+### Preflight Requirements (Auto Statutory Mode Only)
+
+Before auto-generating a statutory PDF (`SA`, `NDA`, `BOND`, `ISMS_1`, `ISMS_2`), `OnboardingForm.has_required_esign_preflight_fields()` verifies:
+1. `gender`
+2. `permanent_address_aadhar`
+3. `pan_number`
+4. `father_name`
+5. `age`
+6. `notice_period_probation`
+7. `notice_period_confirmation`
+
+If any field is empty, auto-dispatch returns `"status": "ready_fallback"`, `"mode": "preflight_missing"` and creates an HR task instead of dispatching blank statutory PDFs. Manual PDF uploads bypass this check completely.
 
 ---
 
-## 2. How to Access the Analytics
+## 2. How to Access Analytics
 
-The data is available through:
-- **Main Dashboard API**: `GET /api/dashboard/` (returns all metrics in one response)
-- **Analytics Views**: Role-specific analytics endpoints that filter by department, job, recruiter, or date range
-
-You can filter data by:
-- Date range (from/to)
-- Department
-- Specific Job
-- Recruiter/HR user
-- Company (automatically scoped to your organization)
-
-**Example Use**: View only Q3 2024 data for the Engineering department to see onboarding completion trends.
+- **Main Dashboard API**: `GET /api/dashboard/`
+- Supports role-based filters: date range, department, job, recruiter, and company scoping (`is_active=True`, soft-delete aware).
 
 ---
 
 ## 3. Key Onboarding & eSign Metrics Explained
 
 ### 3.1 Pipeline Stage Pass-Through Rates
-**What it shows**: The percentage of candidates who successfully move from one stage to the next in the entire hiring-to-onboarding journey.
 
-**Why it matters**: Identifies where candidates drop off (e.g., many accept offers but few complete documents).
+Tracks conversion across recruitment and onboarding stages (`Offer Sent → Offer Accepted`, `Docs Pending → Docs Approved`, `Joining Pending → Joined`):
 
-**Onboarding-specific stages tracked**:
-- Offer Sent → Offer Accepted
-- Documents Pending → Documents Approved
-- Joining Pending → Joined
-
-**Example Output**:
 ```json
 "stage_passthrough_rates": {
   "total_applications": 245,
@@ -88,176 +79,67 @@ You can filter data by:
       "prior_count": 87,
       "advanced_count": 72,
       "rate_percent": 82.76
-    },
-    {
-      "from_stage_display": "Docs Pending",
-      "to_stage_display": "Docs Approved",
-      "prior_count": 65,
-      "advanced_count": 58,
-      "rate_percent": 89.23
     }
   ]
 }
 ```
 
-**Business Insight**: An 82.8% offer-to-acceptance rate is strong. If document completion is only 65%, focus on simplifying the eSign process or improving preflight data quality.
+### 3.2 Joining Turnaround Time (TAT) & Offer-to-Join Ratio
 
-### 3.2 Joining Turnaround Time (TAT)
-**What it shows**: Average number of days from when a job is posted until a candidate joins.
+- **Partial Joining TAT**: Days from job creation to offer acceptance.
+- **Final Joining TAT**: Days from job creation to actual joining date.
+- **Offer-to-Join Ratio**: `(Joined or joining / Total offers released) × 100`.
+- **Day +90 Journey Milestone**: Shown in `GET /api/application/{id}/journey/` under key `"it_ticket_closed"` as `"Day +90 — Onboarding Process Completed"`.
 
-**Two measurements**:
-- **Partial TAT**: Time to offer acceptance
-- **Final TAT**: Time until actual joining date
+### 3.3 eSign Document Statistics (`calc_esign_analytics()`)
 
-**Example**: "Average time from job opening to new hire joining is 47 days."
+Status flow on `DocumentEsignTask`:
+`pending` (file not uploaded) → `ready` (uploaded / fallback PDF prepared) → `sent` → `viewed` → `signed` → `completed` (or `declined` / `expired` / `reminded`).
 
-**Why it matters**: Helps forecast when new team members will be available and identify delays in approval or document signing.
-
-### 3.3 Offer-to-Join Ratio
-**What it shows**: Of all offers sent, what percentage result in the candidate actually joining the company.
-
-**Formula**: (Candidates who joined or are joining / Total offers released) × 100
-
-**Business Insight**: A ratio below 70% may indicate issues with compensation, document complexity, or candidate experience during eSign.
-
-### 3.4 eSign Document Statistics (DocumentEsignTask)
-This is the **core of the live onboarding eSign analytics** (`esign_stats`).
-
-**Metrics include**:
-- **Total documents sent** by type (SA, NDA, BOND, ISMS_1, ISMS_2, FORM_2, KRA, etc.)
-- **Completion rate** per document type (% reaching "completed" status)
-- **Average TAT** (time from sent → completed) per type
-- **Preflight success rate**: % of OnboardingForm records that passed `has_required_esign_preflight_fields()` (PAN, address, gender, father's name, notice period, etc.)
-- **Bond-specific metrics**: % of jobs requiring bonds and completion rate for BOND documents
-- **HANDBOOK exclusion**: Explicitly excluded from auto-dispatch (manual upload only); tracked separately
-- **Error/Fallback rate**: Preflight failures leading to manual HR intervention or soft-delete handling
-
-**Status Flow** (DocumentEsignTask.status):
-1. **pending** → Source file not yet uploaded
-2. **ready** → File ready and preflight passed
-3. **sent** → Dispatched via Zoho Sign
-4. **viewed** / **signed** / **completed** → Candidate progress
-5. **declined** / **expired** / **failed** → Tracked for process improvement
-
-**Live Example from `/api/dashboard/`**:
-- 94% of Service Agreements completed within 2 days
-- Bond completion rate ~68% (candidates often hesitate on bond terms)
-- Preflight success rate 82–87% (main failure reasons: missing PAN or permanent address)
-- HANDBOOK excluded by design (0% auto-esign)
-
-### 3.5 Approval Note & Salary Annexure Statistics
-**Approval Notes**:
-- Total approvals processed
-- Breakdown by status (Approved, Rejected, Pending)
-- Syncs with candidate status changes
-
-**Salary Annexure**:
-- How many salary documents are in Draft, Sent for Approval, Approved, or Rejected
-- Tracks revisions and reasons for rejection
-
-These feed into the overall onboarding health score.
-
-### 3.6 Candidate Experience (Post-Onboarding Survey)
-**What it shows**: Feedback from new hires 30/90 days after joining.
-
-**Key Scores**:
-- **NPS (Net Promoter Score)**: How likely they are to recommend your company (score from -100 to +100)
-- **CSAT (Customer Satisfaction)**: % satisfied with the onboarding process
-- **Detailed ratings**: Process ease, communication quality, interviewer quality, recruitment speed
-- **Common complaints**: Open text fields about what was frustrating during document signing or onboarding
-
-**Why important**: Directly measures if the new eSign process improved or hurt the new hire experience.
-
-**Example**: "NPS of 68 with common feedback that 'document signing was easy but bond terms felt restrictive'"
-
----
-
-## 4. Data Accuracy & Technical Safeguards (Simplified)
-
-- **Soft Delete**: When records are "deleted," they are hidden but kept for accurate historical analytics.
-- **is_active flags**: Only active jobs, MRFs, and applications are counted.
-- **Idempotency**: The system won't send the same document twice.
-- **Private MRFs**: Some positions are confidential – analytics respect privacy settings.
-- **Cascade Updates**: Changes in one part of the system (like MRF status) automatically update related records.
-
-All data is scoped to **your company only** for security.
-
----
-
-## 5. How to Use This Data (Actionable Insights)
-
-1. **Identify Bottlenecks**: Low pass-through rate between "Docs Pending" and "Docs Approved"? Review preflight data quality or simplify documents.
-2. **Improve Completion Rates**: High decline rate on BOND documents? Consider revising bond terms or providing better explanations.
-3. **Reduce Manual Work**: High preflight failure rate? Train HR to complete all fields in the onboarding form.
-4. **Benchmark Performance**: Compare completion rates across departments or recruiters.
-5. **Candidate Experience**: Low NPS correlated with eSign issues? Streamline the signature placement or add better instructions.
-6. **Forecast Hiring**: Use TAT metrics to better predict when new employees will be productive.
-
-**Dashboard Tip**: Use the date filters to compare "before eSign improvements" vs "after" to measure ROI of the new system.
-
----
-
-## 6. Sample Dashboard Output (Live `esign_stats`)
+**Live `esign_stats` Response Structure (`dashboard/utils.py`):**
 
 ```json
-{
-  "stage_passthrough_rates": { ... },
-  "joining_tat": {
-    "partial_joining_tat_days": 32,
-    "final_joining_tat_days": 48
-  },
-  "offer_to_join_ratio": {
-    "ratio_percent": 78.5,
-    "offer_released": 112,
-    "offer_accepted": 88
-  },
-  "esign_stats": {
-    "total_documents": 456,
-    "completion_rate_overall": 91.2,
-    "preflight_success_rate": 84.0,
-    "by_type": [
-      {"doc_type": "SA", "sent": 89, "completed": 85, "completion_rate": 95.5, "avg_tat_days": 1.8},
-      {"doc_type": "BOND", "sent": 23, "completed": 17, "completion_rate": 73.9, "avg_tat_days": 4.2}
-    ],
-    "bond_required_jobs": 45,
-    "bond_completion_rate": 73.9,
-    "handbook_excluded": true,
-    "preflight_failures": 68
-  },
-  "candidate_experience": {
-    "nps": 62,
-    "csat_percent": 87,
-    "total_responses": 54
-  }
+"esign_stats": {
+  "total_documents": 456,
+  "total_applications": 95,
+  "completion_rate": 91.2,
+  "preflight_success_rate": 84.0,
+  "avg_completion_days": 2.4,
+  "bond_required_count": 23,
+  "bond_completion_rate": 73.9,
+  "by_type": [
+    {
+      "type": "SA",
+      "type_display": "Service Agreement",
+      "sent": 89,
+      "completed": 85,
+      "total": 95,
+      "completion_rate": 95.51
+    },
+    {
+      "type": "BOND",
+      "type_display": "Employment Bond",
+      "sent": 23,
+      "completed": 17,
+      "total": 25,
+      "completion_rate": 73.91
+    }
+  ],
+  "status_breakdown": [
+    { "status": "completed", "count": 410, "percent": 89.9 },
+    { "status": "sent", "count": 30, "percent": 6.6 },
+    { "status": "pending", "count": 16, "percent": 3.5 }
+  ],
+  "insights": [],
+  "note": "HANDBOOK documents are excluded from auto eSign dispatch and preflight checks (manual process only). All metrics respect is_active/soft-delete filters."
 }
 ```
 
-**Note**: The `esign_stats` object is produced by `calc_esign_analytics()` and respects soft-deletes, active flags, and idempotency. Exact field names are authoritative in the current implementation.
-
 ---
 
-## 7. Next Steps & Support
+## 4. Technical Safeguards
 
-- **Training Session**: We can schedule a 30-minute walkthrough of the dashboard with your team.
-- **Customization**: Need additional metrics (e.g., average time per document type, Zoho Sign error rates)? Let us know.
-- **Export Options**: All data can be exported to Excel/CSV for further analysis.
-- **Questions?** Contact your account manager or the HRMS support team.
-
-**This system is designed to make onboarding faster, more compliant, and provide better visibility into your talent acquisition process.**
-
----
-
-**Appendix: Document Types Reference**
-
-| Code | Full Name | Auto eSign? | Requires Preflight? | Notes |
-|------|-----------|-------------|---------------------|-------|
-| SA | Service Agreement | Yes | Yes | Core contract |
-| NDA | Non-Disclosure Agreement | Yes | Yes | Confidentiality |
-| BOND | Employment Bond | Yes | Yes | Only if bond_required=True on job |
-| ISMS_1 / ISMS_2 | Information Security | Yes | Yes | Policy documents |
-| HANDBOOK | Employee Handbook | No | No | Manual upload only |
-| FORM_2, KRA, etc. | Various forms | Yes | Partial | As needed |
-
----
-
-*Confidential – For Client Use Only. This document explains the business value of the analytics. Technical implementation details are available upon request.*
+- **Soft Delete & `is_active` Filtering**: All analytics queries filter `is_active=True`.
+- **Idempotency**: Duplicate dispatches for `sent` / `reminded` / `viewed` / `signed` / `completed` tasks are skipped unless `force_resend=true`.
+- **Unified Webhook Resolution**: `POST /api/zohosign/webhook/` matches `zoho_document_id` first (`document_ids[0].document_id`), falling back to `zoho_request_id` for `DocumentEsignTask`.
+- **Day +90 Journey Status**: Returns `"Day +90 — Onboarding Process Completed"` once completed.

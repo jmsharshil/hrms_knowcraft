@@ -169,6 +169,7 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         # normalize & reconcile all salary math fields before persisting
         reconciled = _reconcile_salary_annexure_fields(validated_data)
         validated_data.update(reconciled)
+        validated_data.pop("ctc_monthly", None)
         if not validated_data.get("grade") and validated_data.get("ctc_annual") is not None:
             validated_data["grade"] = resolve_grade_from_ctc(validated_data["ctc_annual"])
         if validated_data.get("pf_mode"):
@@ -201,6 +202,7 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         # normalize & reconcile all salary math fields (CTC-only path + stale payload fixup)
         reconciled = _reconcile_salary_annexure_fields(validated_data)
         validated_data.update(reconciled)
+        validated_data.pop("ctc_monthly", None)
 
         # update annexure fields
         for attr, value in validated_data.items():
@@ -526,7 +528,9 @@ def _reconcile_salary_annexure_fields(payload):
             pf_mode=data.get("pf_mode"),
         )
         for k, v in calc.items():
-            data[k] = Decimal(str(v))
+            if k in salary_key_set:
+                data[k] = Decimal(str(v))
+        data.pop("ctc_monthly", None)
         return data
 
     # Reconcile unbalanced/stale payload (used by PDF/Zoho and test)

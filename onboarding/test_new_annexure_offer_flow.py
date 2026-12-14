@@ -9,6 +9,7 @@ from django.urls import reverse
 from pypdf import PdfReader
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from onboarding.serializers import SalaryAnnexureSerializer, _reconcile_salary_annexure_fields
 from onboarding.utils import pdf_maker, zoho_sign
 from onboarding.utils.stage_transition_rules import validate_transition
 from onboarding.views import (
@@ -432,3 +433,40 @@ class NewAnnexureCandidatePortalAndOfferDraftFlowTests(SimpleTestCase):
         mock_send_offer.assert_called_once()
         self.assertEqual(mock_send_offer.call_args.kwargs["offer_doc"], draft_v2)
         self.assertEqual(mock_send_offer.call_args.kwargs["extra_data"]["salutation"], "Dr.")
+
+    @patch("onboarding.serializers.SalaryAnnexure.objects.get_or_create")
+    @patch("onboarding.serializers.JobApplication.objects.filter")
+    def test_salary_annexure_serializer_ctc_only_never_injects_ctc_monthly(
+        self,
+        mock_job_filter,
+        mock_get_or_create,
+    ):
+        reconciled = _reconcile_salary_annexure_fields({"ctc_annual": Decimal("1200000")})
+        self.assertNotIn("ctc_monthly", reconciled)
+        self.assertIn("basic_da", reconciled)
+        self.assertIn("gross_monthly", reconciled)
+        self.assertIn("net_monthly", reconciled)
+
+        app = SimpleNamespace(
+            id="11111111-1111-1111-1111-111111111111",
+            job=SimpleNamespace(department=SimpleNamespace(name="Advisory")),
+        )
+        mock_job_filter.return_value.first.return_value = app
+        created_obj = SimpleNamespace(id="annex-ctc-only")
+        mock_get_or_create.return_value = (created_obj, True)
+
+        ser = SalaryAnnexureSerializer()
+        res = ser.create(
+            {
+                "candidate_id": app.id,
+                "designation": "Analyst",
+                "effective_from": date(2026, 12, 1),
+                "ctc_annual": Decimal("1200000"),
+            }
+        )
+        self.assertEqual(res, created_obj)
+        defaults = mock_get_or_create.call_args.kwargs["defaults"]
+        self.assertNotIn("ctc_monthly", defaults)
+        self.assertIn("gross_monthly", defaults)
+        self.assertIn("net_monthly", defaults)
+        self.assertEqual(defaults["grade"], "B")
