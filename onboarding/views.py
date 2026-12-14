@@ -745,7 +745,13 @@ class SendApprovalNoteAPIView(APIView):
 
         note_status = request.query_params.get("status")
         if note_status:
-            approval_notes = approval_notes.filter(status=note_status)
+            # Support both single status and comma-separated multiple statuses
+            # (e.g. ?status=approval_pending,approved or ?status=approval_pending)
+            if "," in note_status:
+                statuses = [s.strip() for s in note_status.split(",") if s.strip()]
+                approval_notes = approval_notes.filter(status__in=statuses)
+            else:
+                approval_notes = approval_notes.filter(status=note_status)
 
         date_from = request.query_params.get("date_from")
         if date_from:
