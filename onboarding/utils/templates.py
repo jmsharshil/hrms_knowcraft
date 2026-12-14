@@ -2856,7 +2856,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                 </h2>
                                 <p style="margin:0 0 16px 0;">Dear Team,</p>
                                 <p style="margin:0 0 16px 0;">
-                                    <strong>5 reminders</strong> have been sent to HR and the HOD to schedule the
+                                    <strong>5 reminders</strong> have been sent to HR to schedule the
                                     <strong>45-Day Check-In Call</strong> for candidate
                                     <strong>{{candidate.candidate_name}}</strong>,
                                     but the call has <span style="color:#dc2626;font-weight:700;">not been scheduled yet</span>.
@@ -2915,7 +2915,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                 </h2>
                                 <p style="margin:0 0 16px 0;">Dear Team,</p>
                                 <p style="margin:0 0 16px 0;">
-                                    <strong>5 reminders</strong> have been sent to HR and the HOD to schedule the
+                                    <strong>5 reminders</strong> have been sent to HR to schedule the
                                     <strong>90-Day Final Review Call</strong> for candidate
                                     <strong>{{candidate.candidate_name}}</strong>,
                                     but the call has <span style="color:#dc2626;font-weight:700;">not been scheduled yet</span>.

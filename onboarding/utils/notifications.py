@@ -1608,14 +1608,12 @@ Knowcraft Analytics Private Limited""",
     },
     "schedule_checkin_call_reminder": {
         "receivers": ["hr"],
-        "cc_roles": ["department_head"],
         "subject": "Action Required: Schedule 45-Day Check-In Call",
         "body": "Please schedule the 45-day check-in call with {candidate.candidate_name} via Microsoft Teams and update the HRMS flag.",
         "sms": "Schedule 45-day check-in for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
     },
     "schedule_final_review_reminder": {
         "receivers": ["hr"],
-        "cc_roles": ["department_head"],
         "subject": "Action Required: Schedule 90-Day Final Review",
         "body": "Please schedule the 90-day final review call with {candidate.candidate_name}. Mark as complete in HRMS to close onboarding.",
         "sms": "Schedule 90-day final review for {candidate.candidate_name} (Department: {candidate.job.department.name} | Designation: {candidate.job.designation.name}).",
@@ -1624,7 +1622,7 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["hr", "admin"],
         "subject": "Escalation: 45-Day Check-In Call Not Scheduled – {candidate.candidate_name}",
         "body": (
-            "5 reminders have been sent to HR and HOD to schedule the 45-Day Check-In Call "
+            "5 reminders have been sent to HR to schedule the 45-Day Check-In Call "
             "for {candidate.candidate_name}, but the call has not been scheduled yet. "
             "Please take immediate action."
         ),
@@ -1634,7 +1632,7 @@ Knowcraft Analytics Private Limited""",
         "receivers": ["hr", "admin"],
         "subject": "Escalation: 90-Day Final Review Call Not Scheduled – {candidate.candidate_name}",
         "body": (
-            "5 reminders have been sent to HR and HOD to schedule the 90-Day Final Review Call "
+            "5 reminders have been sent to HR to schedule the 90-Day Final Review Call "
             "for {candidate.candidate_name}, but the call has not been scheduled yet. "
             "Please take immediate action."
         ),
@@ -1671,10 +1669,16 @@ ONBOARDING_STRICT_HOD_EMAIL_STAGES = {
     "doj_minus_7_hod",
     "satisfaction_survey_hod_junior",
     "satisfaction_survey_hod_senior",
-    "schedule_checkin_call_reminder",
-    "schedule_final_review_reminder",
     "buddy_assigned",
     "work_email_reminder",
+    # Post-joining call-related stages (schedule_checkin_call_reminder, schedule_final_review_reminder,
+    # d45_call_not_scheduled_escalation, d90_call_not_scheduled_escalation) use strict_hod_email=True.
+    # This **prevents** any legacy mrf.requested_by / department-head fallback and ensures HR-only routing
+    # (no HOD email is ever added for these stages).
+    "schedule_checkin_call_reminder",
+    "schedule_final_review_reminder",
+    "d45_call_not_scheduled_escalation",
+    "d90_call_not_scheduled_escalation",
 }
 
 
