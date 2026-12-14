@@ -116,6 +116,13 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {
+            # CTC-only path (frontend minimal payload) computes these; they are not required on create
+            "gross_monthly": {"required": False},
+            "net_monthly": {"required": False},
+            "basic_da": {"required": False},
+            "basket_allowances": {"required": False},
+        }
 
     def validate_custom_annexure_notes(self, value):
         try:

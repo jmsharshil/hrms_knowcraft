@@ -1,7 +1,8 @@
-# Workflow V2 API Handoff for Frontend
+# Workflow V2 API Handoff for Frontend (Annexure-from-CTC Focus)
 
-Frontend integration notes for the salary annexure review and offer letter flow.
-All endpoints below are relative to the API base URL (for example, `/api`).
+**Primary focus**: Annexure creation from CTC for frontend. All salary payloads route through `SalaryAnnexureSerializer` + `_reconcile_salary_annexure_fields()` (CTC-only path preferred). PDF always uses `pdf_maker` (Zoho template disabled). Offer uses `zoho_pdf` (direct upload).
+
+Frontend integration notes for salary annexure review → offer letter flow. All endpoints relative to API base (`/api`).
 
 ## Authentication and identifiers
 
@@ -34,71 +35,78 @@ The annexure endpoint is a list endpoint; when a record exists, use its
 `annexure_id` for subsequent actions. A Job Application can have only one
 Salary Annexure record.
 
-### 2. Enter salary data and submit for HR review
+### 2. Annexure from CTC (Primary Frontend Flow)
 
-Create the record only when the user submits the completed salary form:
+**Recommended path for frontend**: Use minimal CTC payload. The backend's `SalaryAnnexureSerializer` + `_reconcile_salary_annexure_fields()` **automatically** computes everything else via the **CTC-only path** (`calculate_salary_annexure_from_ctc()`).
+
+### Create Annexure from CTC (POST)
 
 ```http
 POST /api/salary-annexures/
 ```
 
-Example request (flat fields + components; backend reconciles):
+**Minimal CTC payload** (frontend form should collect these):
 
 ```json
 {
-  "candidate_id": "APPLICATION_UUID",
+  "candidate_id": "APPLICATION_UUID_HERE",
   "designation": "Associate",
   "department": "Engineering",
-  "grade": "A2",
-  "pf_mode": "standard",
+  "grade": "A2",                  // optional — auto-resolved from CTC
+  "pf_mode": "standard",          // "standard", "reduced_12k", "none"
   "effective_from": "2025-01-15",
   "ctc_annual": 1200000,
-  "gross_monthly": 90000,
-  "net_monthly": 75000,
-  "notes": "",
-  "basic_da": 45000,
-  "basket_allowances": 45000,
-  "hra": 18000,
-  "medical_allowance": 0,
-  "leave_travel_allowance": 0,
-  "telephone_internet_allowance": 0,
-  "books_periodicals": 0,
-  "uniform_allowance": 0,
-  "driver_salary": 0,
-  "car_maintenance": 0,
-  "meals_allowance": 0,
-  "special_allowance": 27000,
-  "children_education_allowance": 0,
-  "conveyance_allowance": 0,
-  "employer_pf": 5400,
-  "employer_insurance": 0,
-  "employer_variable_component": 0,
-  "employer_gratuity": 0,
-  "employer_esic": 0,
-  "employer_total": 5400,
-  "employee_pf": 5400,
-  "employee_pt": 200,
-  "employee_esic": 0,
-  "employee_total": 5600,
-  "components": [
-    {
-      "name": "Basic + DA",
-      "component_type": "earning",
-      "monthly_amount": 45000,
-      "annual_amount": 540000,
-      "is_statutory": false,
-      "order": 1
-    }
-  ]
+  "notes": "Standard package for frontend-submitted CTC"
 }
 ```
 
-Required: `candidate_id`, `designation`, `effective_from`, salary totals. The serializer's `_reconcile_salary_annexure_fields()` **always runs** on create/update:
-- CTC-only path if only `ctc_annual` + grade/pf_mode supplied (uses `calculate_salary_annexure_from_ctc()`).
-- Otherwise reconciles `Basic + FBP = Gross`, `C + D = CTC`, auto-allocates FBP via `allocate_fbp_components()`, normalizes `pf_mode`, resolves `grade` from CTC, recomputes all totals/employer/employee fields.
-- `components` array is saved separately to `SalaryComponent`.
+**What backend does automatically** (`_reconcile_salary_annexure_fields()` invariants — production-enforced):
+- **CTC-only calculation**: Derives Gross, Basic+FBP, statutory totals, employer/employee contributions.
+- `Basic + FBP = Gross`, `C (Fixed) + D (Variable) = CTC`.
+- Auto-allocates FBP components (`allocate_fbp_components()`) if `basket_allowances` implied.
+- Normalizes `pf_mode`, resolves grade if omitted (`resolve_grade_from_ctc()`).
+- Recomputes **all** derived fields: `gross_monthly`, `net_monthly`, `basic_da`, `hra`, `special_allowance`, `employer_pf` (12%), `employer_esic`, `employee_pf`, `employee_pt`, totals, etc.
+- Builds `components[]` array (earnings, statutory, deductions) with proper `order`.
+- Generates PDF immediately via `pdf_maker` (permanent mode — `ZOHO_SALARY_ANNEXURE_TEMPLATE_ID=""` disabled).
+- Triggers `automation_engine(...)` → `salary_annexure_review` status, logs history, sends HR notification.
+- Returns full reconciled data + `effective_notes`, `portal_url`, `mode: "pdf_maker"`.
 
-**Important current behavior:** Creation immediately triggers `automation_engine(...)` to `salary_annexure_review`, generates PDF (pdf_maker mode), logs to history, sends HR notification. No draft option. Response includes serializer data + `effective_notes`, `portal_url`. If annexure exists, returns 400 — reload via query instead.
+**Full response example**:
+```json
+{
+  "id": "ANNEXURE_UUID",
+  "candidate_id": "APPLICATION_UUID",
+  "ctc_annual": 1200000,
+  "gross_monthly": 90000,
+  "basic_da": 45000,
+  "hra": 18000,
+  "special_allowance": 27000,
+  // ... all reconciled fields
+  "components": [ /* ordered array */ ],
+  "status": "salary_annexure_review",
+  "effective_notes": "...",
+  "portal_url": "https://.../candidate-portal/annexure/...",
+  "transition_ok": true,
+  "result": {
+    "status": "success",
+    "mode": "pdf_maker",
+    "file_url": "..."
+  }
+}
+```
+
+**Error cases**:
+- Duplicate annexure for candidate → 400 (query existing first via `GET /api/salary-annexures/?candidate_id=...`).
+- Invalid CTC/grade/pf_mode → validation errors with details from serializer.
+- Always refetch after create.
+
+**Frontend tips**:
+- Form: CTC slider/input, designation, dept, effective date, pf_mode dropdown, optional notes/grade.
+- On submit: send minimal payload above. Display loading; show success with preview link.
+- No need to send individual allowances on create — reconciliation handles it.
+- For revisions after HR reject, see section 5.
+
+This is the **production path** synchronized with `WORKFLOW_V2.md` and `ESIGN_ZOHO_TEMPLATE_PLAN.md`.
 
 ---
 
@@ -113,13 +121,13 @@ a browser PDF viewer or download it as a blob. The route allows unauthenticated
 access in the current backend; the frontend should still use the authenticated
 application flow and avoid exposing candidate links publicly.
 
-Optional: regenerate/re-render and re-send for review (uses existing record or creates basic one):
+### Regenerate Annexure from CTC (Alternative / Re-render)
 
 ```http
 POST /api/application/{applicationId}/generate-salary-annexure/
 ```
 
-Body (optional; `offered_ctc` triggers CTC-only reconciliation if no record):
+**Minimal body** (triggers CTC path if no record exists):
 
 ```json
 {
@@ -129,7 +137,12 @@ Body (optional; `offered_ctc` triggers CTC-only reconciliation if no record):
 }
 ```
 
-Prefer using full form + `/salary-annexures/` for complete data. If no record, backend creates via serializer (CTC path preferred). Always returns `mode: "pdf_maker"`, `transition_ok`, `result.file_url`.
+- Uses **existing** `SalaryAnnexure` (post-reconciliation) or creates one via serializer (CTC-only path preferred).
+- Always `mode: "pdf_maker"` (Zoho template permanently disabled).
+- Returns `transition_ok`, `result` with `file_url` + reconciled data.
+- **Frontend recommendation**: Prefer the dedicated `/salary-annexures/` POST for initial creation (full form + history). Use this for quick re-renders after minor changes.
+
+See section 2 for full CTC reconciliation details.
 
 ### 4. HR approves or rejects the annexure
 
@@ -231,45 +244,47 @@ GET /api/application/{applicationId}/offer-letter/preview/?branch_address=Ahmeda
 
 Returns an inline PDF. An annexure is used when present.
 
-### 8. Generate and dispatch the offer letter
+### 8. Generate and dispatch the offer letter (after Annexure Approval)
 
-Show this action only after annexure approval (`approved_annexure` status). The endpoint dispatches via Zoho (preferred) or PDF fallback.
+Show **only after** `approved_annexure` status (post-CT C annexure approval). Uses reconciled annexure data for Remuneration (page 5).
 
 ```http
 POST /api/application/{applicationId}/generate-offer-letter/
 ```
 
-Body:
+**Body** (all optional; pulls from annexure + application):
 
 ```json
 {
   "joining_date": "2025-01-15",
   "branch_address": "Ahmedabad",
-  "department": "Engineering"
+  "department": "Engineering",
+  "variant": "us_taxation"
 }
 ```
 
-Fields optional. `joining_date` updates the application if provided. Department influences probation (6m for US Taxation) + template (`ZOHO_OFFER_LETTER_US_TEMPLATE_ID` vs general).
+- `joining_date` updates `JobApplication`.
+- Department/variant selects 6m probation (US Taxation) via `resolve_offer_template_id()` / `_is_us_offer_variant()`.
+- **Production mode**: `"zoho_pdf"` (preferred — direct PDF upload + auto-positioned signature/date fields via pdfplumber + `_create_zoho_offer_pdf_request()`) or `"pdf_maker"` fallback.
+- Creates/updates `OfferDocument` (versioned, `zoho_document_id`, `raw_response`, `offer_fields` snapshot).
 
-**Runtime mode** (in `result.mode`): `"zoho_template"` (default, uses `1890000002163380` or US variant, `is_quicksend=True`, creates `OfferDocument` with `zoho_document_id` + `raw_response`) or `"pdf_maker"`.
-
-Zoho response example:
-
+**Success response** (`zoho_pdf`):
 ```json
 {
   "message": "Offer letter auto-generated and dispatched successfully via V2 workflow",
   "result": {
     "status": "success",
-    "mode": "zoho_template",
-    "zoho_document_id": "1890000002163380",
-    "offer_document_id": "OFFER_DOCUMENT_UUID"
+    "mode": "zoho_pdf",
+    "document_id": "...",
+    "offer_document_id": "OFFER_DOCUMENT_UUID",
+    "version": 1
   }
 }
 ```
 
-PDF fallback similar but includes `file_url`. 
+After dispatch: refresh application (`offer_sent` status). Webhook (`/zohosign/webhook/`) uses `zoho_document_id` (from `document_ids[]` or fallback `request_id`) for `RequestCompleted` (`offer_accepted`, `offer_accepted_date`, IT ticket) or `RequestRejected`.
 
-After dispatch, refresh application (`offer_sent`), OfferDocument list. Webhook (`/zohosign/webhook/`) handles `RequestCompleted` (`offer_accepted`, sets `offer_accepted_date`, triggers IT ticket) or `RequestRejected`. Lookup prefers `zoho_document_id`.
+See `WORKFLOW_V2.md` for full V2 sequence (PDF-direct, no template clipping).
 
 ## Annexure fields table (from `SalaryAnnexureSerializer.Meta.fields`)
 
@@ -288,13 +303,16 @@ After dispatch, refresh application (`offer_sent`), OfferDocument list. Webhook 
 | `status`, `revision_count`, `rejection_reason` | — | Read-only; managed by state machine |
 | `effective_notes`, `portal_url` | computed | Method fields; includes candidate portal link for annexure review |
 
-## UI/error handling notes
+## UI/Error Handling Notes (Annexure-from-CTC)
 
-- **Reconciliation**: All salary payloads (create, update, generate) pass through `_reconcile_salary_annexure_fields()` — see `onboarding/serializers.py` for CTC-only path, stale payload fixups, statutory flags, component ordering.
-- Disable repeat submissions (use loading states) for create/approve/reject/revise/generate-offer.
-- **Always refetch** application + annexure + history after actions. Application status drives workflow (`salary_annexure_review`, `approved_annexure`, `offer_sent`, `offer_accepted`); annexure `status` is secondary.
-- Check `transition_ok: true` and `result.mode` ("pdf_maker" | "zoho_template"). Display backend `error` / `transition_reason` on failure.
-- No separate `/send/` calls needed — side effects (PDF gen, notifications, `automation_engine`, history) are inline.
-- Webhook handling is server-side only; frontend polls or uses real-time for status updates.
-- Legacy statuses (`salary_annexure_sent`) mapped for compat; new flow uses `salary_annexure_review` → `approved_annexure`.
-- See `Onboarding_eSign_Analytics_Guide.md` for live analytics schema (`esign_stats`, preflight rates, TAT, NPS).
+- **Core**: **Always** send minimal CTC payload on create (see section 2). `_reconcile_salary_annexure_fields()` enforces production invariants (`Basic+FBP=Gross`, `C+D=CTC`, auto-FBP allocation, PF normalization, grade resolution from CTC, stale payload fixes). See `onboarding/serializers.py` + `WORKFLOW_V2.md`.
+- **Modes**: Annexure = `"pdf_maker"` (locked). Offer = `"zoho_pdf"` (direct PDF + positioned fields) or fallback.
+- Disable duplicate submissions with loading states on create/generate/approve/reject/revise.
+- **Always refetch** after any action: application status, annexure record, history, OfferDocument list.
+- Check `transition_ok`, `result.mode`, `result.file_url`. Surface `error` / `transition_reason` / validation messages.
+- Side effects (PDF generation via `pdf_maker`, `automation_engine`, history, HR notifications, preflight for statutory) are **inline** — no extra calls.
+- Webhook is backend-only; frontend should poll application status or use real-time updates for `offer_accepted` / `offer_rejected`.
+- Legacy statuses mapped; new flow: `salary_annexure_review` → `approved_annexure` → `offer_sent`.
+- Cross-reference: `WORKFLOW_V2.md` (full diagrams), `ESIGN_ZOHO_TEMPLATE_PLAN.md` (field mappings, modes, webhook), `Onboarding_eSign_Analytics_Guide.md` (queries/TAT/NPS).
+
+**Last synced**: 2025-01-10 with production (`zoho_sign.py` V2, serializer, PDF-direct architecture).
