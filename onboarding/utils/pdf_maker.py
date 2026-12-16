@@ -1257,22 +1257,33 @@ def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
     """
     Structure.xlsx Table I calculation.
 
-    D28 = ROUND(MIN(HRA % * Basic, FBP), 0)
-    D29 = ROUND(Child Education Cap, 0)
-    D30 = ROUND(Internet Cap, 0)
-    D31 = ROUND(MIN(LTA % * Basic, 15000,
-                    FBP - SUM(HRA, Child Education, Internet, Meals)), 0)
-    D32 = ROUND(Meal Cap, 0)
-    D33 = ROUND(Conveyance Cap, 0)
-    D34 = ROUND(FBP - SUM(D28:D33), 0)
-    D35 = ROUND(SUM(D28:D34), 0)
+    D28: HRA
+    D29: Children Education
+    D30: Internet
+    D31: LTA
+    D32: Meals
+    D33: Conveyance
+    D34: Self-Education
+    D35: Total FBP
+
+    Important:
+    Only HRA, LTA and Self-Education are calculated
+    dynamically from the available FBP.
+
+    Other components use grade-based lookup values.
     """
 
     basic_val = Decimal(str(basic_da or 0))
-    rem = Decimal(str(basic_val if fbp_m is None else fbp_m or 0))
+    rem = Decimal(str(basic_val if fbp_m is None else (fbp_m or 0)))
+
+    # Resolve grade using existing configuration.
+    grade_key = str(grade or "D").strip().upper()
+
+    if grade_key.startswith("GRADE "):
+        grade_key = grade_key[6:].strip()
 
     config = GRADE_FBP_CAPS.get(
-        str(grade or "D").strip().upper(),
+        grade_key,
         GRADE_FBP_CAPS["D"]
     )
 
@@ -1284,6 +1295,7 @@ def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
         )
     )
 
+    # -------------------------------------------------
     # D29: Children Education
     child_edu_m = _excel_round(config["child_edu_cap"])
 
@@ -2553,14 +2565,119 @@ def compute_offer_compensation(annexure):
     ee_pf_m = float(getattr(annexure, "employee_pf", 0) or 0)
     ee_esic_m = float(getattr(annexure, "employee_esic", 0) or 0)
 
-    table1_core = hra_m + child_edu_m + tel_m + lta_m + meal_m + conveyance_m + books_m + special_m
+    table1_core = (
+        hra_m + child_edu_m + tel_m + lta_m
+        + meal_m + conveyance_m + books_m + special_m
+    )
+
     extra_allow = med_m + uniform_m + driver_m + car_m
     component_sum = table1_core + extra_allow
 
-    # Auto-decompose legacy basket_allowances into Table I FBP items when items were all 0
-    if component_sum == 0 and (stored_basket_m > 0 or stored_gross_m > basic_m):
-        target_fbp = stored_basket_m if stored_basket_m > 0 else max(0.0, stored_gross_m - basic_m)
-        alloc = allocate_fbp_components(basic_m, target_fbp)
+    should_recalculate_table1 = (
+        stored_ctc_a > 0
+        and basic_m > 0
+        and books_m == 0
+        and extra_allow == 0
+        and (
+            stored_basket_m > 0
+            or stored_gross_m > basic_m
+        )
+    )
+
+    if should_recalculate_table1:
+
+        # Exact grade selection from Structure.xlsx I2.
+        allocation_grade = resolve_grade_from_ctc(
+            stored_ctc_a
+        )
+
+        # Preserve the existing total FBP.
+        target_fbp = (
+            stored_basket_m
+            if stored_basket_m > 0
+            else stored_gross_m - basic_m
+        )
+
+        # Recalculate D28:D35 using grade-specific lookups.
+        alloc = allocate_fbp_components(
+            basic_m,
+            target_fbp,
+            grade=allocation_grade,
+        )
+
+        hra_m = float(alloc["hra"])
+
+        child_edu_m = float(
+            alloc["children_education_allowance"]
+        )
+
+        tel_m = float(
+            alloc["telephone_internet_allowance"]
+        )
+
+        lta_m = float(
+            alloc["leave_travel_allowance"]
+        )
+
+        meal_m = float(
+            alloc["meals_allowance"]
+        )
+
+        conveyance_m = float(
+            alloc["conveyance_allowance"]
+        )
+
+        special_m = float(
+            alloc["special_allowance"]
+        )
+
+        table1_core = (
+            hra_m
+            + child_edu_m
+            + tel_m
+            + lta_m
+            + meal_m
+            + conveyance_m
+            + books_m
+            + special_m
+        )
+
+        component_sum = table1_core + extra_allow
+
+    # Preserve legacy auto-allocation for records without
+    # an existing Table I breakdown.
+    elif component_sum == 0 and (
+        stored_basket_m > 0
+        or stored_gross_m > basic_m
+    ):
+
+        if stored_ctc_a > 0:
+            allocation_grade = resolve_grade_from_ctc(
+                stored_ctc_a
+            )
+        else:
+            allocation_grade = str(
+                getattr(annexure, "grade", None) or "D"
+            ).strip().upper()
+
+            if allocation_grade.startswith("GRADE "):
+                allocation_grade = allocation_grade[6:].strip()
+
+            if allocation_grade not in GRADE_FBP_CAPS:
+                allocation_grade = "D"
+
+        target_fbp = (
+            stored_basket_m
+            if stored_basket_m > 0
+            else max(0.0, stored_gross_m - basic_m)
+        )
+
+        alloc = allocate_fbp_components(
+            basic_m,
+            target_fbp,
+            grade=allocation_grade,
+        )
+
         hra_m = float(alloc["hra"])
         child_edu_m = float(alloc["children_education_allowance"])
         tel_m = float(alloc["telephone_internet_allowance"])
@@ -2568,7 +2685,17 @@ def compute_offer_compensation(annexure):
         meal_m = float(alloc["meals_allowance"])
         conveyance_m = float(alloc["conveyance_allowance"])
         special_m = float(alloc["special_allowance"])
-        table1_core = hra_m + child_edu_m + tel_m + lta_m + meal_m + conveyance_m + books_m + special_m
+        table1_core = (
+            hra_m
+            + child_edu_m
+            + tel_m
+            + lta_m
+            + meal_m
+            + conveyance_m
+            + books_m
+            + special_m
+        )
+
         component_sum = table1_core + extra_allow
 
     basket_m = component_sum if component_sum > 0 else stored_basket_m
