@@ -20,11 +20,11 @@ from decimal import Decimal, ROUND_HALF_UP
 # Structure.xlsx driven configuration (yellow cells = manual inputs)
 # Grade-based FBP caps and designation → bonus rate mapping extracted from Structure.xlsx
 GRADE_FBP_CAPS = {
-    "A": {"max_ctc": 600100, "hra_of_basic": 0.5, "child_edu_cap": 0, "internet_cap": 0, "lta_of_basic": 0.0, "meal_cap": 0},
-    "B": {"max_ctc": 1250100, "hra_of_basic": 0.5, "child_edu_cap": 3000, "internet_cap": 500, "lta_of_basic": 0.08, "meal_cap": 0},
-    "C": {"max_ctc": 2500100, "hra_of_basic": 0.5, "child_edu_cap": 3000, "internet_cap": 1000, "lta_of_basic": 0.08, "meal_cap": 8000},
-    "D": {"max_ctc": 4000100, "hra_of_basic": 0.5, "child_edu_cap": 3000, "internet_cap": 1500, "lta_of_basic": 0.08, "meal_cap": 8000},
-    "E": {"max_ctc": None, "hra_of_basic": 0.5, "child_edu_cap": 3000, "internet_cap": 2500, "lta_of_basic": 0.08, "meal_cap": 8000},
+    "A": {"max_ctc": 600100, "hra_of_basic": 0.5, "conveyance_cap": 0, "child_edu_cap": 0, "internet_cap": 0, "lta_of_basic": 0.0, "meal_cap": 0},
+    "B": {"max_ctc": 1250100, "hra_of_basic": 0.5, "conveyance_cap": 2500, "child_edu_cap": 3000, "internet_cap": 500, "lta_of_basic": 0.08, "meal_cap": 0},
+    "C": {"max_ctc": 2500100, "hra_of_basic": 0.5, "conveyance_cap": 5000, "child_edu_cap": 3000, "internet_cap": 1000, "lta_of_basic": 0.08, "meal_cap": 8000},
+    "D": {"max_ctc": 4000100, "hra_of_basic": 0.5, "conveyance_cap": 10000, "child_edu_cap": 3000, "internet_cap": 1500, "lta_of_basic": 0.08, "meal_cap": 8000},
+    "E": {"max_ctc": None, "hra_of_basic": 0.5, "conveyance_cap": 20000, "child_edu_cap": 3000, "internet_cap": 2500, "lta_of_basic": 0.08, "meal_cap": 8000},
 }
 
 BONUS_RATES_BY_DESIGNATION = {
@@ -76,6 +76,14 @@ DEFAULT_US_WORKING_HOURS = (
     "Company."
 )
 
+def _excel_round(value):
+    """Match Excel ROUND(value, 0), including half-up rounding."""
+    return int(
+        Decimal(str(value or 0)).quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP
+        )
+    )
 
 def resolve_grade_from_ctc(ctc_annual):
     """Map annual CTC to Structure.xlsx Grade A-E."""
@@ -104,11 +112,11 @@ def normalize_pf_mode(pf_mode=None, include_pf=True):
     raw = str(pf_mode or "").strip().lower().replace("-", "_").replace(" ", "_")
     if raw in ("no_pf", "none", "off", "0", "false"):
         return "no_pf"
-    if raw in ("full_pf", "full"):
+    if raw in ("full_pf", "full", "standard"):
         return "full_pf"
     if raw in ("pf_25k", "pf", "structure", "3000"):
         return "pf_25k"
-    return "pf_1800"
+    return "pf_25k"
 
 
 def resolve_department_annexure_profile(department="", team="", designation=""):
@@ -165,7 +173,7 @@ def html_to_pdf(html_content):
     )
     
     if pisa_status.err:
-        raise Exception("PDF generation error using xhtml2pdf.")
+        raise Exception(f"PDF generation error using xhtml2pdf: {pisa_status.err}")
 
     pdf_buffer.seek(0)
     return pdf_buffer.read()
@@ -1247,42 +1255,91 @@ def _fmt_amt(val):
 
 def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
     """
-    Distribute monthly Flexible Benefit Plan (FBP) amount across Table I components
-    with zero negative values so their sum ALWAYS equals `fbp_m`.
-    When `grade` is provided, uses GRADE_FBP_CAPS; otherwise uses Knowcraft
-    ANNEXURE.pdf caps (HRA 50% Basic, Child Edu 3,000, Internet 1,500, LTA 8% Basic,
-    Meal 8,000, Conveyance 10,000, balance to Self-Education / Special Allowance).
+    Structure.xlsx Table I calculation.
+
+    D28 = ROUND(MIN(HRA % * Basic, FBP), 0)
+    D29 = ROUND(Child Education Cap, 0)
+    D30 = ROUND(Internet Cap, 0)
+    D31 = ROUND(MIN(LTA % * Basic, 15000,
+                    FBP - SUM(HRA, Child Education, Internet, Meals)), 0)
+    D32 = ROUND(Meal Cap, 0)
+    D33 = ROUND(Conveyance Cap, 0)
+    D34 = ROUND(FBP - SUM(D28:D33), 0)
+    D35 = ROUND(SUM(D28:D34), 0)
     """
-    basic_val = max(0, int(round(float(basic_da or 0))))
-    rem = max(0, int(round(float(basic_val if fbp_m is None else fbp_m or 0))))
 
-    if grade is not None:
-        config = GRADE_FBP_CAPS.get(str(grade).upper(), GRADE_FBP_CAPS["D"])
-        hra_ratio = config["hra_of_basic"]
-        child_edu_cap = config["child_edu_cap"]
-        internet_cap = config["internet_cap"]
-        lta_ratio = config["lta_of_basic"]
-        meal_cap = config["meal_cap"]
-    else:
-        hra_ratio = 0.50
-        child_edu_cap = 3000
-        internet_cap = 1500
-        lta_ratio = 0.08
-        meal_cap = 8000
+    basic_val = Decimal(str(basic_da or 0))
+    rem = Decimal(str(basic_val if fbp_m is None else fbp_m or 0))
 
-    hra_m = min(int(round(basic_val * hra_ratio)), rem)
-    rem -= hra_m
-    child_edu_m = min(child_edu_cap, rem)
-    rem -= child_edu_m
-    tel_m = min(internet_cap, rem)
-    rem -= tel_m
-    lta_m = min(int(round(basic_val * lta_ratio)), rem)
-    rem -= lta_m
-    meal_m = min(meal_cap, rem)
-    rem -= meal_m
-    conveyance_m = min(10000, rem)
-    rem -= conveyance_m
-    special_m = rem
+    config = GRADE_FBP_CAPS.get(
+        str(grade or "D").strip().upper(),
+        GRADE_FBP_CAPS["D"]
+    )
+
+    # D28: HRA
+    hra_m = _excel_round(
+        min(
+            basic_val * Decimal(str(config["hra_of_basic"])),
+            rem
+        )
+    )
+
+    # D29: Children Education
+    child_edu_m = _excel_round(config["child_edu_cap"])
+
+    # D30: Internet
+    tel_m = _excel_round(config["internet_cap"])
+
+    # D32: Meals
+    meal_m = _excel_round(config["meal_cap"])
+
+    # D31: LTA
+    # N31 = 15000 in Structure.xlsx
+    lta_remaining = (
+        rem
+        - Decimal(hra_m)
+        - Decimal(child_edu_m)
+        - Decimal(tel_m)
+        - Decimal(meal_m)
+    )
+
+    lta_m = _excel_round(
+        min(
+            basic_val * Decimal(str(config["lta_of_basic"])),
+            Decimal("15000"),
+            lta_remaining
+        )
+    )
+
+    # D33: Conveyance
+    conveyance_m = _excel_round(config["conveyance_cap"])
+
+    # D34: Special Allowance
+    special_m = _excel_round(
+            Decimal(rem)
+            - Decimal(hra_m)
+            - Decimal(child_edu_m)
+            - Decimal(tel_m)
+            - Decimal(lta_m)
+            - Decimal(meal_m)
+            - Decimal(conveyance_m)
+        )
+
+    # D35: Total FBP
+    basket_m = _excel_round(
+        sum(
+            Decimal(v)
+            for v in (
+                hra_m,
+                child_edu_m,
+                tel_m,
+                lta_m,
+                meal_m,
+                conveyance_m,
+                special_m,
+            )
+        )
+    )
 
     return {
         "hra": hra_m,
@@ -1297,9 +1354,7 @@ def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
         "uniform_allowance": 0,
         "driver_salary": 0,
         "car_maintenance": 0,
-        "basket_allowances": (
-            hra_m + child_edu_m + tel_m + lta_m + meal_m + conveyance_m + special_m
-        ),
+        "basket_allowances": basket_m,
     }
 
 
@@ -1314,98 +1369,203 @@ def calculate_salary_annexure_from_ctc(
     pf_mode=None,
 ):
     """
-    Compute the Knowcraft Compensation & Benefits structure (ANNEXURE C / Table I)
-    from annual CTC with exact integer rupee reconciliation across every section:
-      A: Gross Fixed = Basic (50% of C) + FBP
-      B: Statutory Employer = Employer PF (default 1,800 cap; supports pf_25k / full_pf / no_pf) + Employer ESIC
-      C: Total Fixed = A + B
-      D: Variable & Benefits = Insurance + Variable Pay (designation bonus rate, default 8%) + Gratuity (4.81% of Basic)
-      E: Total CTC = C + D = Gross + Employer Total
-      Employee Deductions = Employee PF + Employee PT (200 if Gross >= 12k) + Employee ESIC (0.75% if applicable)
-      Net Monthly = Gross Fixed - Employee Deductions
-    Pass `grade="auto"` to auto-select Structure.xlsx Grade A-E by CTC; `department` is supported for
-    department-aware flows while preserving numeric-only output keys.
+    Structure.xlsx based salary calculation.
+    Preserves existing output keys and employee deduction logic.
+    Uses Excel ROUND behavior and iterative PF calculation.
     """
     import math
 
     zero_keys = [
-        "ctc_annual", "ctc_monthly", "basic_da", "basket_allowances", "gross_monthly",
-        "hra", "children_education_allowance", "telephone_internet_allowance",
-        "leave_travel_allowance", "meals_allowance", "conveyance_allowance",
-        "special_allowance", "books_periodicals", "medical_allowance",
-        "uniform_allowance", "driver_salary", "car_maintenance",
-        "employer_pf", "employer_esic", "employer_insurance",
-        "employer_variable_component", "employer_gratuity", "employer_total",
-        "employee_pf", "employee_pt", "employee_esic", "employee_total", "net_monthly",
+        "ctc_annual", "ctc_monthly", "basic_da", "basket_allowances",
+        "gross_monthly", "hra", "children_education_allowance",
+        "telephone_internet_allowance", "leave_travel_allowance",
+        "meals_allowance", "conveyance_allowance", "special_allowance",
+        "books_periodicals", "medical_allowance", "uniform_allowance",
+        "driver_salary", "car_maintenance", "employer_pf",
+        "employer_esic", "employer_insurance",
+        "employer_variable_component", "employer_gratuity",
+        "employer_total", "employee_pf", "employee_pt",
+        "employee_esic", "employee_total", "net_monthly",
     ]
 
-    ctc_a_in = max(0.0, float(ctc_annual or 0))
+    ctc_a_in = max(Decimal("0"), Decimal(str(ctc_annual or 0)))
+
     if ctc_a_in <= 0:
         return {k: 0 for k in zero_keys}
 
+    # 1. Grade: existing resolver
     if grade is not None and str(grade).strip().lower() == "auto":
-        grade = resolve_grade_from_ctc(ctc_a_in)
+        grade = resolve_grade_from_ctc(float(ctc_a_in))
 
-    if abs(ctc_a_in - round(ctc_a_in / 12.0) * 12.0) < 0.01:
-        ctc_m = int(round(ctc_a_in / 12.0))
-    else:
-        ctc_m = int(math.ceil(ctc_a_in / 12.0))
+    # 2. Monthly CTC: Excel I5 = I4 / 12
+    ctc_m = ctc_a_in / Decimal("12")
 
-    bonus_rate = resolve_designation_bonus_rate(designation)
-    var_base = int(round(ctc_m / (1.0 + bonus_rate)))
-    emp_var_m = max(0, ctc_m - var_base)
+    # 3. Variable Pay: Excel D18 = ROUND(I5 * I12, 0)
+    bonus_rate = Decimal(
+        str(resolve_designation_bonus_rate(designation))
+    )
 
+    applied_bonus = (
+        Decimal("1")
+        - Decimal("1") / (Decimal("1") + bonus_rate)
+    )
+
+    emp_var_m = _excel_round(ctc_m * applied_bonus)
+
+    # 4. Insurance: Excel D17 is a manual input.
+    # Preserve existing application defaults when not supplied.
     if insurance is None:
-        emp_ins_m = 400 if ctc_m >= 200000 else (300 if ctc_m >= 50000 else 0)
+        emp_ins_m = 400  # Default from Structure.xlsx
     else:
-        emp_ins_m = max(0, int(round(float(insurance))))
-    emp_ins_m = min(emp_ins_m, var_base)
+        emp_ins_m = max(0, _excel_round(insurance))
 
-    fixed_c_est = max(0.0, (var_base - emp_ins_m) / (1.0 + 0.5 * 0.0481))
-    basic_m = int(round(fixed_c_est * 0.50))
-    emp_grat_m = int(round(basic_m * 0.0481))
-    fixed_c_m = max(0, var_base - emp_ins_m - emp_grat_m)
+    # 5. Gratuity: Excel D19
+    gratuity_base = (
+        (ctc_m - Decimal(emp_var_m) - Decimal(emp_ins_m))
+        / (Decimal("1") + Decimal("0.0481") / Decimal("2"))
+        * Decimal("0.5")
+        * Decimal("0.0481")
+    )
 
+    minimum_gratuity = Decimal("22500") * Decimal("0.0481")
+
+    emp_grat_m = _excel_round(
+        max(gratuity_base, minimum_gratuity)
+    )
+
+    # 6. Benefits: Excel D20 = ROUND(SUM(D17:D19), 0)
+    emp_benefits_m = _excel_round(
+        emp_ins_m + emp_var_m + emp_grat_m
+    )
+
+    # 7. Fixed compensation:
+    # E14 = ROUND(I4 - E20, 0)
+    # D14 = E14 / 12
+
+    fixed_annual = _excel_round(
+        ctc_a_in - Decimal(emp_benefits_m * 12)
+    )
+
+    fixed_c_m = Decimal(fixed_annual) / Decimal("12")
+
+    # 8. Basic: Excel D6
+    basic_m = _excel_round(
+        max(
+            Decimal("22500"),
+            Decimal(_excel_round(fixed_c_m * Decimal("0.50")))
+        )
+    )
+
+    # 9. Employer ESIC: Excel D12
+    if basic_m > 21000:
+        emp_esic_m = 0
+    else:
+        emp_esic_m = _excel_round(
+            Decimal(basic_m) * Decimal("0.0325")
+        )
+
+    # 10. PF: Excel D11
     resolved_pf_mode = normalize_pf_mode(pf_mode=pf_mode, include_pf=include_pf)
     if resolved_pf_mode == "no_pf":
         emp_pf_m = 0
     elif resolved_pf_mode == "full_pf":
-        emp_pf_m = int(round(basic_m * 0.12))
-    elif resolved_pf_mode == "pf_25k":
-        emp_pf_m = min(3000, int(round(min(25000, basic_m) * 0.12)))
+        emp_pf_m = _excel_round(
+            Decimal(str(basic_m)) * Decimal("0.12")
+        )
+
     else:
-        emp_pf_m = min(1800, int(round(basic_m * 0.12)))
-    if emp_pf_m > fixed_c_m:
         emp_pf_m = 0
 
-    rem_after_pf = max(0, fixed_c_m - emp_pf_m)
-    est_gross_with_esic = int(round(rem_after_pf / 1.0325)) if rem_after_pf > 0 else 0
-    if 0 < est_gross_with_esic <= 21000:
-        gross_m = est_gross_with_esic
-        emp_esic_m = rem_after_pf - gross_m
-    else:
-        emp_esic_m = 0
-        gross_m = rem_after_pf
+        for _ in range(100):
 
-    if basic_m > gross_m:
-        basic_m = gross_m
-    basket_m = max(0, gross_m - basic_m)
-    fbp = allocate_fbp_components(basic_m, basket_m, grade=grade)
+            fbp_guess = _excel_round(
+                fixed_c_m
+                - Decimal(basic_m)
+                - Decimal(emp_pf_m)
+                - Decimal(emp_esic_m)
+            )
 
-    emp_stat_m = emp_pf_m + emp_esic_m
-    emp_var_total_m = emp_ins_m + emp_var_m + emp_grat_m
-    employer_total_m = emp_stat_m + emp_var_total_m
-    ctc_a = ctc_m * 12
+            guess_fbp = allocate_fbp_components(
+                basic_m,
+                fbp_guess,
+                grade=grade
+            )
+
+            gross_guess = basic_m + fbp_guess
+
+            pf_wage = min(
+                Decimal("25000"),
+                Decimal(gross_guess)
+                - Decimal(guess_fbp["hra"])
+                - Decimal(guess_fbp["conveyance_allowance"])
+            )
+
+            next_pf = _excel_round(
+                pf_wage * Decimal("0.12")
+            )
+
+            if next_pf == emp_pf_m:
+                break
+
+            emp_pf_m = next_pf
+
+    # 11. Final FBP: Excel D7
+    fbp_m = _excel_round(
+        fixed_c_m
+        - Decimal(basic_m)
+        - Decimal(emp_pf_m)
+        - Decimal(emp_esic_m)
+    )
+
+    # 12. Final Table I allocation
+    fbp = allocate_fbp_components(
+        basic_m,
+        fbp_m,
+        grade=grade
+    )
+
+    # 13. Gross Fixed: Excel D8
+    gross_m = basic_m + fbp_m
+
+    # 14. Employer total: Excel D13 + D20
+    employer_stat_m = emp_pf_m + emp_esic_m
+
+    employer_total_m = (
+        employer_stat_m + emp_benefits_m
+    )
+
+    # 15. Total CTC: Excel D22 and E22
+    ctc_monthly_out = _excel_round(
+        fixed_c_m + Decimal(emp_benefits_m)
+    )
+
+    ctc_annual_out = ctc_monthly_out * 12
+
+    # 16. Employee deductions
+    # Preserve existing application rules.
 
     ee_pf_m = emp_pf_m
-    ee_esic_m = int(math.ceil(gross_m * 0.0075)) if emp_esic_m > 0 else 0
-    ee_pt_m = 200 if (include_pt and gross_m >= 12000) else 0
-    ee_total_m = ee_pf_m + ee_pt_m + ee_esic_m
-    net_m = max(0, gross_m - ee_total_m)
+    ee_esic_m = (
+        math.ceil(Decimal(gross_m) * Decimal("0.0075"))
+        if emp_esic_m > 0 else 0
+    )
+
+    ee_pt_m = (
+        200 if include_pt and gross_m >= 12000 else 0
+    )
+
+    ee_total_m = (
+        ee_pf_m + ee_pt_m + ee_esic_m
+    )
+
+    net_m = max(
+        0,
+        gross_m - ee_total_m
+    )
 
     return {
-        "ctc_annual": int(ctc_a),
-        "ctc_monthly": int(ctc_m),
+        "ctc_annual": int(ctc_annual_out),
+        "ctc_monthly": int(ctc_monthly_out),
         "basic_da": int(basic_m),
         **fbp,
         "gross_monthly": int(gross_m),
@@ -1472,14 +1632,14 @@ def reconcile_salary_annexure_instance(annexure, save=False):
 
 
 DEFAULT_SALARY_ANNEXURE_MAIN_NOTES = (
-    "Gratuity is indicative in nature and payable subject to eligibility under applicable laws.",
-    "TDS will be computed as per the income tax rule.",
-    "All other terms and conditions of employment remain the same.",
-    "Variable Pay is discretionary in nature and shall be payable subject to individual performance, Company performance, and applicable Company policies. Variable Pay will be released to those Crafters who are active Crafter (i.e., not resigned and not serving notice period).",
-    "The retention benefits will be provided as per policy as communicated by HR from time to time.",
+    "Gratuity is indicative in nature. Eligibility and payment subject to the Code on Social Security, 2020 upon the end of employment after completion of at least five years of continuous employment.",
+    "All payments are subject to deduction of taxes / statutory contributions such as TDS, PF, ESI etc. as per applicable laws. Income Tax shall be deducted at source, wherever applicable.",
+    "Variable Pay is discretionary in nature and shall be payable subject to individual performance, Company performance, and applicable Company policies. Variable Pay will be released to those Crafters who are active Crafter (i.e., not resigned and not serving notice period) as on April 30, 2027.",
+    "The retention benefits will be provided as per policy as communicated by HRD from time to time.",
     "The Company reserves the right to revise or restructure compensation components and policies based on business or legal requirements.",
-    "This letter is confidential and should be read along with the appointment letter and Company HR policies.",
+    "Salary information is strictly confidential and should not be shared. This letter should be read along with the Company HRD policies.",
     "This compensation structure does not guarantee continued employment or a fixed duration of employment.",
+    "The employee shall become eligible for insurance coverage upon the successful completion of 45 days of service from the date of joining. The benefits are as follows:",
 )
 
 DEFAULT_SALARY_ANNEXURE_FBP_NOTES = (
@@ -1492,7 +1652,7 @@ DEFAULT_SALARY_ANNEXURE_FBP_NOTES = (
 )
 
 DEFAULT_SALARY_ANNEXURE_SEPARATION_NOTE = (
-    "In the event of separation from the Company, eligibility for FBP reimbursements will be governed by Company policy."
+    "In the event of separation from the Company, eligibility for FBP reimbursements will be governed by Company policy and applicable cut-off timelines."
 )
 
 DEFAULT_OFFER_ANNEXURE_MAIN_NOTES = (
@@ -1690,11 +1850,11 @@ def resolve_annexure_notes(annexure=None, variant="offer", extra_data=None, join
                 extra_notes.append(clean_line)
 
     joining_bonus_note = ""
-    if is_offer and joining_bonus > 0 and not any("joining bonus" in n.lower() for n in main_notes):
+    if joining_bonus > 0 and not any("joining bonus" in n.lower() for n in main_notes):
         joining_bonus_note = (
             f"<strong>Joining Bonus:</strong> You will be eligible for a joining bonus of "
             f"<strong>Rs. {_fmt_amt(joining_bonus)}/-</strong> upon successful completion of 6 (six) months of service, "
-            f"subject to being an active employee on the date of disbursement. In the event that you resign from the "
+            f"subject to being an active Employee on the date of disbursement. In the event that you resign from the "
             f"Company or your employment is terminated for any reason within 12 (twelve) months of your Joining Date, "
             f"the joining bonus shall be recoverable in full, and you shall be required to repay the entire amount to "
             f"the Company."
@@ -1745,364 +1905,517 @@ def _render_note_rows_html(items, start_index=1, td_num_style=None, td_body_styl
     return "\n        ".join(rows)
 
 
+_DEFAULT_OFFICE_ADDRESS = (
+    "14th Floor, 1410, West Wing, Venus Stratum, Jhansi Ki Rani, "
+    "B/h GSRTC Bus Stop, Nehrunagar Ahmedabad \u2013 380015, Gujarat, India"
+)
+
+_INSURANCE_BENEFITS_TABLE_HTML = """<table class="ins-table" width="90%" cellpadding="0" cellspacing="0">
+    <colgroup><col style="width: 72%;"><col style="width: 28%;"></colgroup>
+    <tr><td width="72%" style="width: 72%;">Group Medical Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 300000</td></tr>
+    <tr><td width="72%" style="width: 72%;">Group Personal Accident Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
+    <tr><td width="72%" style="width: 72%;">Group Term Life Insurance: You are insured to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
+</table>"""
+
+
+def _split_notes_around_insurance(entries):
+    """Split note entries around the insurance-eligibility note so the 3-row table renders right after it."""
+    ins_split_idx = None
+    for idx, (entry_text, _is_html) in enumerate(entries):
+        lowered = entry_text.lower()
+        if "benefits are as follows" in lowered or "insurance coverage" in lowered:
+            ins_split_idx = idx
+            break
+    if ins_split_idx is not None:
+        return entries[: ins_split_idx + 1], entries[ins_split_idx + 1 :], True
+    return entries, [], False
+
+
+def _build_sa_annex_a_table_html(
+    candidate_name,
+    designation,
+    department,
+    joining_date_str,
+    reg_addr,
+    probation_period,
+    notice_probation,
+    notice_confirmation,
+    table_class="annex-a-table",
+):
+    """Build Annexure A employment details summary table matching Final SA_General / Final SA_US Taxation."""
+    return f"""<table class="{table_class}" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 42%;">
+        <col style="width: 58%;">
+    </colgroup>
+    <tr>
+        <td colspan="2" width="100%" bgcolor="#153D64" class="navy-cell text-center" style="width:100%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Annexure A</td>
+    </tr>
+    <tr><td class="bold">Name:</td><td>{candidate_name}</td></tr>
+    <tr><td class="bold">Designation:</td><td>{designation}</td></tr>
+    <tr><td class="bold">Department:</td><td>{department}</td></tr>
+    <tr><td class="bold">Date of Joining:</td><td>{joining_date_str}</td></tr>
+    <tr><td class="bold">Registered Office Address:</td><td>{reg_addr}</td></tr>
+    <tr><td class="bold">Probation Period:</td><td>{probation_period}</td></tr>
+    <tr><td class="bold">Notice Period (On Probation):</td><td>{notice_probation}</td></tr>
+    <tr><td class="bold">Notice Period (After Confirmation):</td><td>{notice_confirmation}</td></tr>
+</table>"""
+
+
+def _build_sa_compensation_table_html(title_label, candidate_name, designation, comp, table_class="annex-c-table"):
+    """Build Compensation & Benefits Statement table with exact #153D64 / #BFBFBF / #C5C6C6 SA palette."""
+    stat_m, stat_a = comp["stat_b_m"], comp["stat_b_a"]
+    total_fixed_m, total_fixed_a = comp["total_fixed_m"], comp["total_fixed_a"]
+    var_total_m, var_total_a = comp["var_d_m"], comp["var_d_a"]
+
+    return f"""<table class="{table_class}" width="100%" cellpadding="0" cellspacing="0">
+    <colgroup>
+        <col style="width: 24%;">
+        <col style="width: 36%;">
+        <col style="width: 20%;">
+        <col style="width: 20%;">
+    </colgroup>
+    <tr>
+        <td colspan="4" width="100%" bgcolor="#153D64" class="navy-cell text-center" style="width:100%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{title_label}</td>
+    </tr>
+    <tr>
+        <td colspan="4" width="100%" bgcolor="#153D64" class="navy-cell text-center" style="width:100%;background-color:#153D64;color:#FFFFFF;font-weight:bold;text-decoration:underline;">Compensation &amp; Benefits Statement*</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="24%" bgcolor="#C5C6C6" class="cat-grey-cell" style="width:24%;background-color:#C5C6C6;color:#000000;font-weight:bold;">Employee Details</td>
+        <td width="36%" class="text-center bold" style="width:36%;">Name:</td>
+        <td colspan="2" width="40%" class="text-center bold" style="width:40%;">{candidate_name}</td>
+    </tr>
+    <tr>
+        <td width="36%" class="text-center bold" style="width:36%;">Designation:</td>
+        <td colspan="2" width="40%" class="text-center bold" style="width:40%;">{designation}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#BFBFBF" class="subhdr-cell text-center" style="width:60%;background-color:#BFBFBF;color:#000000;font-weight:bold;">A. Fixed Pay Components</td>
+        <td width="20%" bgcolor="#BFBFBF" class="subhdr-cell text-center" style="width:20%;background-color:#BFBFBF;color:#000000;font-weight:bold;">Monthly Amount</td>
+        <td width="20%" bgcolor="#BFBFBF" class="subhdr-cell text-center" style="width:20%;background-color:#BFBFBF;color:#000000;font-weight:bold;">Annual Amount</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="24%" bgcolor="#C5C6C6" class="cat-grey-cell" style="width:24%;background-color:#C5C6C6;color:#000000;font-weight:bold;">Fixed Pay Components</td>
+        <td width="36%" class="text-center" style="width:36%;">Basic Salary (Incl. DA)</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["basic_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["basic_a"])}</td>
+    </tr>
+    <tr>
+        <td width="36%" class="text-center" style="width:36%;">Flexible Benefit Plan (FBP) (Table I)</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["total_fbp_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["total_fbp_a"])}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#153D64" class="navy-cell text-center" style="width:60%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Gross Fixed Compensation (A)</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["gross_m"])}</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["gross_a"])}</td>
+    </tr>
+    <tr>
+        <td colspan="4" style="border-left:none;border-right:none;height:5pt;padding:0;line-height:5pt;background-color:#FFFFFF;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#BFBFBF" class="subhdr-cell text-center" style="width:60%;background-color:#BFBFBF;color:#000000;font-weight:bold;">B. Statutory Employer Contributions</td>
+        <td width="20%" class="text-center" style="width:20%;border-top:none;border-right:none;border-left:none;background-color:#FFFFFF;">&nbsp;</td>
+        <td width="20%" class="text-center" style="width:20%;border-top:none;border-right:none;border-left:none;background-color:#FFFFFF;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td rowspan="2" width="24%" bgcolor="#C5C6C6" class="cat-grey-cell" style="width:24%;background-color:#C5C6C6;color:#000000;font-weight:bold;">Statutory Employer Contributions</td>
+        <td width="36%" class="text-center" style="width:36%;">Employer PF</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_pf_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_pf_a"])}</td>
+    </tr>
+    <tr>
+        <td width="36%" class="text-center" style="width:36%;">Employer ESIC</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_esic_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_esic_a"])}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" class="text-center bold" style="width:60%;">Total Statutory Employer Contributions (B)</td>
+        <td width="20%" class="text-center bold" style="width:20%;">{_fmt_amt(stat_m)}</td>
+        <td width="20%" class="text-center bold" style="width:20%;">{_fmt_amt(stat_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#153D64" class="navy-cell text-center" style="width:60%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">C. Total Fixed Compensation (C = A+B)</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(total_fixed_m)}</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(total_fixed_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="4" style="border-left:none;border-right:none;height:5pt;padding:0;line-height:5pt;background-color:#FFFFFF;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#BFBFBF" class="subhdr-cell text-center" style="width:60%;background-color:#BFBFBF;color:#000000;font-weight:bold;">D. VARIABLE PAY &amp; EMPLOYEE BENEFITS</td>
+        <td width="20%" class="text-center" style="width:20%;border-top:none;border-right:none;border-left:none;background-color:#FFFFFF;">&nbsp;</td>
+        <td width="20%" class="text-center" style="width:20%;border-top:none;border-right:none;border-left:none;background-color:#FFFFFF;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td rowspan="3" width="24%" bgcolor="#C5C6C6" class="cat-grey-cell" style="width:24%;background-color:#C5C6C6;color:#000000;font-weight:bold;">Variable Pay &amp; Employee Benefits</td>
+        <td width="36%" class="text-center" style="width:36%;">Insurance</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_ins_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_ins_a"])}</td>
+    </tr>
+    <tr>
+        <td width="36%" class="text-center" style="width:36%;">Variable Pay</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_var_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_var_a"])}</td>
+    </tr>
+    <tr>
+        <td width="36%" class="text-center" style="width:36%;">Gratuity</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_grat_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["emp_grat_a"])}</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#153D64" class="navy-cell text-center" style="width:60%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Total Variable Pay &amp; Employee Benefits (D)</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(var_total_m)}</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(var_total_a)}</td>
+    </tr>
+    <tr>
+        <td colspan="4" style="border-left:none;border-right:none;height:5pt;padding:0;line-height:5pt;background-color:#FFFFFF;">&nbsp;</td>
+    </tr>
+    <tr>
+        <td colspan="2" width="60%" class="text-center bold" style="width:60%;">Total Cost to the Company (E = C+D)</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["ctc_m"])}</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["ctc_a"])}</td>
+    </tr>
+</table>"""
+
+
+def _build_sa_fbp_table_html(comp, table_class="annex-c-table"):
+    """Build Table I FLEXIBLE BENEFIT PLAN (FBP) STRUCTURE matching Final SA_*.docx."""
+    return f"""<table class="{table_class}" width="100%" cellpadding="0" cellspacing="0" style="font-size: 8.8pt; margin-bottom: 8pt;">
+    <colgroup>
+        <col style="width: 24%;">
+        <col style="width: 36%;">
+        <col style="width: 20%;">
+        <col style="width: 20%;">
+    </colgroup>
+    <tr><td colspan="4" bgcolor="#153D64" class="navy-cell text-center" style="background-color:#153D64;color:#FFFFFF;font-weight:bold;">Table I</td></tr>
+    <tr><td colspan="4" bgcolor="#153D64" class="navy-cell text-center" style="background-color:#153D64;color:#FFFFFF;font-weight:bold;text-decoration:underline;">FLEXIBLE BENEFIT PLAN (FBP) STRUCTURE</td></tr>
+    <tr>
+        <td width="24%" bgcolor="#153D64" class="navy-cell text-center" style="width:24%;background-color:#153D64;color:#FFFFFF;">&nbsp;</td>
+        <td width="36%" bgcolor="#153D64" class="navy-cell text-center" style="width:36%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Description</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Monthly Amount</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Annual Amount</td>
+    </tr>
+    <tr>
+        <td rowspan="7" width="24%" bgcolor="#C5C6C6" class="cat-grey-cell" style="width:24%;background-color:#C5C6C6;color:#000000;font-weight:bold;">FLEXIBLE BENEFIT PLAN (FBP)</td>
+        <td width="36%" class="text-center" style="width:36%;">House Rent Allowance</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["hra_m"])}</td>
+        <td width="20%" class="text-center" style="width:20%;">{_fmt_amt(comp["hra_a"])}</td>
+    </tr>
+    <tr><td class="text-center">Children Education Allowance</td><td class="text-center">{_fmt_amt(comp["child_edu_m"])}</td><td class="text-center">{_fmt_amt(comp["child_edu_a"])}</td></tr>
+    <tr><td class="text-center">Internet Allowance</td><td class="text-center">{_fmt_amt(comp["tel_m"])}</td><td class="text-center">{_fmt_amt(comp["tel_a"])}</td></tr>
+    <tr><td class="text-center">Leave Travel Allowance</td><td class="text-center">{_fmt_amt(comp["lta_m"])}</td><td class="text-center">{_fmt_amt(comp["lta_a"])}</td></tr>
+    <tr><td class="text-center">Meal Coupon</td><td class="text-center">{_fmt_amt(comp["meal_m"])}</td><td class="text-center">{_fmt_amt(comp["meal_a"])}</td></tr>
+    <tr><td class="text-center">Conveyance Allowance</td><td class="text-center">{_fmt_amt(comp["conveyance_m"])}</td><td class="text-center">{_fmt_amt(comp["conveyance_a"])}</td></tr>
+    <tr><td class="text-center">Self-Education Allowance</td><td class="text-center">{_fmt_amt(comp["table1_self_edu_m"])}</td><td class="text-center">{_fmt_amt(comp["table1_self_edu_a"])}</td></tr>
+    <tr>
+        <td colspan="2" width="60%" bgcolor="#153D64" class="navy-cell text-center" style="width:60%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Total FLEXIBLE BENEFIT PLAN (FBP)</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["total_fbp_m"])}</td>
+        <td width="20%" bgcolor="#153D64" class="navy-cell text-center" style="width:20%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">{_fmt_amt(comp["total_fbp_a"])}</td>
+    </tr>
+</table>"""
+
+
+def _build_main_notes_block_html(resolved_notes, html_lib_mod=None):
+    """Build Notes section + inline 3-row Insurance Coverage table + optional Joining Bonus note."""
+    import html as _html_lib
+
+    esc = (html_lib_mod or _html_lib).escape
+    entries = [(text, False) for text in resolved_notes["main_notes"]]
+    if resolved_notes.get("joining_bonus_note"):
+        entries.append((resolved_notes["joining_bonus_note"], True))
+    for extra_line in resolved_notes.get("extra_notes", []):
+        entries.append((extra_line, False))
+
+    pre_entries, post_entries, has_ins = _split_notes_around_insurance(entries)
+    num_style = 'width:4%; padding:2pt 4pt 2pt 2pt; border:none; vertical-align:top;'
+    body_style = 'width:96%; padding:2pt 0; border:none; vertical-align:top; text-align:justify;'
+
+    pre_html = _render_note_rows_html(
+        pre_entries, start_index=1, td_num_style=num_style, td_body_style=body_style, html_lib_mod=html_lib_mod
+    )
+    post_html = _render_note_rows_html(
+        post_entries,
+        start_index=1 + len(pre_entries),
+        td_num_style=num_style,
+        td_body_style=body_style,
+        html_lib_mod=html_lib_mod,
+    )
+    ins_html = _INSURANCE_BENEFITS_TABLE_HTML if has_ins else ""
+    parts = []
+    if pre_html or post_html:
+        parts.append('<div class="bold" style="font-size: 9pt; margin-bottom: 4pt;">Notes:</div>')
+    if pre_html:
+        parts.append(f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{pre_html}</table>')
+    if ins_html:
+        parts.append(ins_html)
+    if post_html:
+        parts.append(f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{post_html}</table>')
+    return "\n".join(parts)
+
+
 def generate_salary_annexure_pdf(annexure, extra_data=None):
     """
-    Generates a high-fidelity 3-page Salary Annexure PDF matching ANNEXURE.pdf.
-    Page 1: Annexure A (Compensation & Benefits Statement, Fixed Pay, Statutory, Variable, CTC, Notes 1-3)
-    Page 2: Notes 4-9, Flexible Benefit Plan (FBP) Structure Table I, Note 1
-    Page 3: Notes 2-6 and separation policy
+    Generates a 3-page Salary Annexure PDF matching Final SA_General.docx & Final SA_US Taxation.docx:
+    - General departments/teams -> 3 months probation
+    - US Taxation / US Accounts -> 6 months probation
+    Page 1: Annexure A (Employee Details / Probation / Notice) + ANNEXURE - B (Compensation & Benefits Statement*)
+    Page 2: Notes (1-8) + 3-row Insurance Coverage Table + optional Joining Bonus / Extra Notes
+    Page 3: Break up of Flexible Compensation + Table I (FBP Structure) + FBP Notes + Separation Note
     Returns: (filename, bytes_content, mimetype)
     """
     import html as html_lib
+    from django.utils import timezone
 
-    candidate = annexure.job_application
-    effective_annex = _apply_offer_salary_overrides(annexure, extra_data)
+    extra = extra_data if isinstance(extra_data, dict) else {}
+    candidate = getattr(annexure, "job_application", None)
+    effective_annex = _apply_offer_salary_overrides(annexure, extra)
     candidate_name_raw = getattr(candidate, "candidate_name", None) or "Candidate"
+
+    job_obj = getattr(candidate, "job", None)
+    mrf_obj = getattr(job_obj, "mrf", None) if job_obj else None
+    onboarding_form = getattr(candidate, "onboarding_form", None) if candidate else None
+
     designation_raw = (
-        (extra_data.get("designation") if isinstance(extra_data, dict) else None)
+        str(extra.get("designation") or "").strip()
         or getattr(effective_annex, "designation", None)
-        or (
-            candidate.job.designation.name
-            if candidate and candidate.job and candidate.job.designation
-            else "Employee"
-        )
+        or (job_obj.designation.name if job_obj and getattr(job_obj, "designation", None) else None)
+        or (onboarding_form.designation if onboarding_form and getattr(onboarding_form, "designation", None) else None)
+        or "Employee"
     )
+    department_raw = (
+        str(extra.get("department") or "").strip()
+        or (mrf_obj.department.name if mrf_obj and getattr(mrf_obj, "department", None) else "")
+        or (job_obj.department.name if job_obj and getattr(job_obj, "department", None) else "")
+        or (onboarding_form.department if onboarding_form and getattr(onboarding_form, "department", None) else "")
+        or "General"
+    )
+    team_raw = (
+        str(extra.get("team") or "").strip()
+        or (getattr(mrf_obj, "team", None) or "")
+        or (getattr(onboarding_form, "team", None) or "")
+    )
+
+    is_us = _is_us_offer_variant(department_raw, team_raw, designation_raw)
+    if extra.get("probation_period"):
+        probation_period = html_lib.escape(str(extra["probation_period"]).strip())
+    else:
+        probation_period = "6 months" if is_us else "3 months"
+    notice_probation = html_lib.escape(str(extra.get("notice_period_probation") or "1 Month").strip())
+    notice_confirmation = html_lib.escape(str(extra.get("notice_period_confirmation") or "2 Months").strip())
+
+    joining_raw = (
+        extra.get("joining_date")
+        or getattr(candidate, "joining_date", None)
+        or getattr(onboarding_form, "joining_date", None)
+    )
+    joining_obj = _parse_date_value(joining_raw) if joining_raw else None
+    if joining_obj:
+        joining_date_str = joining_obj.strftime("%B %d, %Y")
+    elif joining_raw:
+        joining_date_str = str(joining_raw).strip()
+    else:
+        joining_date_str = timezone.now().date().strftime("%B %d, %Y")
+
+    branch_override = extra.get("branch_address")
+    if branch_override:
+        reg_addr_raw = str(branch_override).strip()
+    elif candidate is not None:
+        try:
+            _, reg_addr_raw = resolve_branch_location(candidate, None)
+        except Exception:
+            reg_addr_raw = _DEFAULT_OFFICE_ADDRESS
+    else:
+        reg_addr_raw = _DEFAULT_OFFICE_ADDRESS
+    reg_addr_raw = reg_addr_raw or _DEFAULT_OFFICE_ADDRESS
+
     candidate_name = html_lib.escape(str(candidate_name_raw))
     designation = html_lib.escape(str(designation_raw))
+    department = html_lib.escape(str(department_raw))
+    joining_date_esc = html_lib.escape(str(joining_date_str))
+    reg_addr = html_lib.escape(str(reg_addr_raw))
 
     comp = compute_offer_compensation(effective_annex)
-
-    hra_m, hra_a = comp["hra_m"], comp["hra_a"]
-    child_edu_m, child_edu_a = comp["child_edu_m"], comp["child_edu_a"]
-    internet_m, internet_a = comp["tel_m"], comp["tel_a"]
-    lta_m, lta_a = comp["lta_m"], comp["lta_a"]
-    meal_m, meal_a = comp["meal_m"], comp["meal_a"]
-    conveyance_m, conveyance_a = comp["conveyance_m"], comp["conveyance_a"]
-    self_edu_m, self_edu_a = comp["table1_self_edu_m"], comp["table1_self_edu_a"]
-    total_fbp_m, total_fbp_a = comp["total_fbp_m"], comp["total_fbp_a"]
-
-    basic_m, basic_a = comp["basic_m"], comp["basic_a"]
-    fbp_m, fbp_a = comp["total_fbp_m"], comp["total_fbp_a"]
-    gross_fixed_m, gross_fixed_a = comp["gross_m"], comp["gross_a"]
-
-    emp_pf_m, emp_pf_a = comp["emp_pf_m"], comp["emp_pf_a"]
-    emp_esic_m, emp_esic_a = comp["emp_esic_m"], comp["emp_esic_a"]
-    statutory_total_m, statutory_total_a = comp["stat_b_m"], comp["stat_b_a"]
-    total_fixed_m, total_fixed_a = comp["total_fixed_m"], comp["total_fixed_a"]
-
-    insurance_m, insurance_a = comp["emp_ins_m"], comp["emp_ins_a"]
-    variable_m, variable_a = comp["emp_var_m"], comp["emp_var_a"]
-    gratuity_m, gratuity_a = comp["emp_grat_m"], comp["emp_grat_a"]
-    var_total_m, var_total_a = comp["var_d_m"], comp["var_d_a"]
-
-    ctc_m, ctc_a = comp["ctc_m"], comp["ctc_a"]
+    joining_bonus = _extract_joining_bonus(candidate, effective_annex, extra_data=extra)
 
     resolved_notes = resolve_annexure_notes(
         annexure=annexure,
         variant="salary_annexure",
-        extra_data=extra_data,
+        extra_data=extra,
+        joining_bonus=joining_bonus,
     )
-    all_main_notes = list(resolved_notes["main_notes"]) + list(resolved_notes["extra_notes"])
-    main_notes_p1 = all_main_notes[:3]
-    main_notes_p2 = all_main_notes[3:]
-    fbp_notes = list(resolved_notes["fbp_notes"])
-    fbp_notes_p2 = fbp_notes[:1]
-    fbp_notes_p3 = fbp_notes[1:]
-    separation_note = resolved_notes["separation_note"]
+    main_notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib)
 
-    notes_p1_html = _render_note_rows_html(main_notes_p1, start_index=1, html_lib_mod=html_lib)
-    notes_p2_html = _render_note_rows_html(main_notes_p2, start_index=1 + len(main_notes_p1), html_lib_mod=html_lib)
-    fbp_notes_p2_html = _render_note_rows_html(fbp_notes_p2, start_index=1, html_lib_mod=html_lib)
-    fbp_notes_p3_html = _render_note_rows_html(fbp_notes_p3, start_index=1 + len(fbp_notes_p2), html_lib_mod=html_lib)
-    separation_html = (
-        f'<p style="margin-top: 12px;">{html_lib.escape(separation_note)}</p>'
-        if separation_note
+    fbp_entries = list(resolved_notes["fbp_notes"])
+    if resolved_notes.get("separation_note"):
+        fbp_entries.append(resolved_notes["separation_note"])
+    fbp_notes_html = _render_note_rows_html(
+        fbp_entries,
+        start_index=1,
+        td_num_style='width:4%; padding:2pt 4pt 2pt 2pt; border:none; vertical-align:top;',
+        td_body_style='width:96%; padding:2pt 0; border:none; vertical-align:top; text-align:justify;',
+        html_lib_mod=html_lib,
+    )
+
+    annex_a_html = _build_sa_annex_a_table_html(
+        candidate_name,
+        designation,
+        department,
+        joining_date_esc,
+        reg_addr,
+        probation_period,
+        notice_probation,
+        notice_confirmation,
+        table_class="annex-a-table",
+    )
+    comp_table_html = _build_sa_compensation_table_html(
+        "ANNEXURE &ndash; B",
+        candidate_name,
+        designation,
+        comp,
+        table_class="annex-c-table",
+    )
+    fbp_table_html = _build_sa_fbp_table_html(comp, table_class="annex-c-table")
+
+    letterhead_uri = _get_letterhead_data_uri()
+    letterhead_img_html = (
+        f'<img src="{letterhead_uri}" class="letterhead-bg" alt="">'
+        if letterhead_uri
         else ""
     )
 
-    html = f"""<!DOCTYPE html>
+    def _build_html(bg_img_html):
+        return f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
     @page {{
-        size: A4;
-        margin: 18mm 18mm 18mm 18mm;
+        size: letter;
+        margin: 0.88in 0.85in 1.10in 0.85in;
     }}
     body {{
-        font-family: Calibri, Arial, Helvetica, sans-serif;
-        font-size: 9.5pt;
+        font-family: "Source Sans Pro", Calibri, Arial, sans-serif;
+        font-size: 9pt;
         color: #000000;
-        line-height: 1.35;
+        line-height: 1.2;
         margin: 0;
         padding: 0;
+        background-color: transparent;
     }}
-    table.annex-table {{
-        width: 94%;
-        margin-left: 3%;
+    .letterhead-bg {{
+        position: fixed;
+        top: -0.88in;
+        left: -0.85in;
+        width: 8.5in;
+        height: 11in;
+        z-index: -1;
+    }}
+    table.annex-a-table {{
+        width: 100%;
         border-collapse: collapse;
-        margin-bottom: 10px;
-        font-size: 9.2pt;
+        font-size: 8.2pt;
+        margin-bottom: 6pt;
         table-layout: fixed;
     }}
-    table.annex-table td, table.annex-table th {{
-        border: 0.75px solid #000000;
-        padding: 5px 8px;
+    table.annex-a-table td {{
+        border: 0.75pt solid #000000;
+        padding: 2pt 6pt;
         vertical-align: middle;
+        line-height: 1.12;
+        word-wrap: break-word;
     }}
-    .navy {{
-        background-color: #163B63;
+    table.annex-c-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8.1pt;
+        margin-bottom: 4pt;
+        table-layout: fixed;
+    }}
+    table.annex-c-table td {{
+        border: 0.75pt solid #000000;
+        padding: 2pt 5pt;
+        vertical-align: middle;
+        line-height: 1.1;
+        word-wrap: break-word;
+    }}
+    .navy-cell {{
+        background-color: #153D64;
         color: #FFFFFF;
         font-weight: bold;
     }}
-    .grey {{
-        background-color: #D9D9D9;
+    .subhdr-cell {{
+        background-color: #BFBFBF;
         color: #000000;
         font-weight: bold;
     }}
-    .center {{
-        text-align: center;
-    }}
-    .bold {{
+    .cat-grey-cell {{
+        background-color: #C5C6C6;
+        color: #000000;
         font-weight: bold;
+        text-align: center;
+        vertical-align: middle;
+        font-size: 8pt;
+        line-height: 1.12;
     }}
-    .notes-block {{
-        font-size: 9.2pt;
-        line-height: 1.45;
-        margin-top: 10px;
-    }}
+    .text-center {{ text-align: center; }}
+    .bold {{ font-weight: bold; }}
     table.notes-table {{
         width: 100%;
         border-collapse: collapse;
-        font-size: 9.2pt;
-        line-height: 1.4;
+        font-size: 8.8pt;
+        line-height: 1.3;
+        margin-bottom: 4pt;
     }}
-    table.notes-table td {{
+    table.notes-table td {{ border: none; }}
+    table.ins-table {{
+        width: 90%;
+        margin: 2pt 0 6pt 16pt;
+        border-collapse: collapse;
+        font-size: 8.7pt;
+        line-height: 1.25;
+    }}
+    table.ins-table td {{
         border: none;
+        padding: 1.5pt 4pt 1.5pt 0;
     }}
-    .page-break {{
-        page-break-after: always;
-    }}
+    .page-break {{ page-break-after: always; }}
 </style>
 </head>
 <body>
+{bg_img_html}
 
-<!-- ════════════════════════ PAGE 1 ════════════════════════ -->
-<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td colspan="4" class="navy center" style="font-size: 10.5pt; padding: 5px;">ANNEXURE &ndash; A</td>
-    </tr>
-    <tr>
-        <td colspan="4" class="navy center" style="font-size: 9.8pt; text-decoration: underline; padding: 5px;">Compensation &amp; Benefits Statement*</td>
-    </tr>
-    <tr>
-        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Employee Details</td>
-        <td width="39%" class="center bold" style="width: 39%;">Name:</td>
-        <td colspan="2" width="42%" class="center bold" style="width: 42%;">{candidate_name}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center bold" style="width: 39%;">Designation:</td>
-        <td colspan="2" width="42%" class="center bold" style="width: 42%;">{designation}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="grey center" style="width: 58%;">A. Fixed Pay Components</td>
-        <td width="21%" class="grey center" style="width: 21%;">Monthly Amount</td>
-        <td width="21%" class="grey center" style="width: 21%;">Annual Amount</td>
-    </tr>
-    <tr>
-        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Fixed Pay<br>Components</td>
-        <td width="39%" class="center" style="width: 39%;">Basic Salary (Incl. DA)</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(basic_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(basic_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Flexible Benefit Plan (FBP) (Table I)</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(fbp_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(fbp_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Gross Fixed Compensation (A)</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(gross_fixed_m)}</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(gross_fixed_a)}</td>
-    </tr>
-</table>
-
-<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td colspan="2" width="58%" class="grey center" style="width: 58%;">B. Statutory Employer Contributions</td>
-        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
-        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
-    </tr>
-    <tr>
-        <td rowspan="2" width="19%" class="grey center" style="width: 19%;">Statutory Employer<br>Contributions</td>
-        <td width="39%" class="center" style="width: 39%;">Employer PF</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_pf_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_pf_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Employer ESIC</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_esic_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(emp_esic_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="center bold" style="width: 58%;">Total Statutory Employer Contributions (B)</td>
-        <td width="21%" class="center bold" style="width: 21%;">{_fmt_amt(statutory_total_m)}</td>
-        <td width="21%" class="center bold" style="width: 21%;">{_fmt_amt(statutory_total_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="navy center" style="width: 58%;">C. Total Fixed Compensation (C = A+B)</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fixed_m)}</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fixed_a)}</td>
-    </tr>
-</table>
-
-<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td colspan="2" width="58%" class="grey center" style="width: 58%;">D. VARIABLE PAY &amp; EMPLOYEE BENEFITS</td>
-        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
-        <td width="21%" style="width: 21%; border-top: 0px solid #ffffff; border-right: 0px solid #ffffff; border-left: 0px solid #ffffff; border-bottom: 0.75px solid #000000; background-color: #ffffff;">&nbsp;</td>
-    </tr>
-    <tr>
-        <td rowspan="3" width="19%" class="grey center" style="width: 19%;">Variable Pay &amp;<br>Employee Benefits</td>
-        <td width="39%" class="center" style="width: 39%;">Insurance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(insurance_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(insurance_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Variable Pay</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(variable_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(variable_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Gratuity</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(gratuity_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(gratuity_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Total Variable Pay &amp; Employee Benefits (D)</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(var_total_m)}</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(var_total_a)}</td>
-    </tr>
-</table>
-
-<table class="annex-table" width="94%" cellpadding="0" cellspacing="0" style="margin-bottom: 14px;">
-    <colgroup>
-        <col style="width: 58%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td width="58%" class="center bold" style="width: 58%;">Total Cost to the Company (E = C+D)</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(ctc_m)}</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(ctc_a)}</td>
-    </tr>
-</table>
-
-{f'<div class="notes-block"><div class="bold" style="margin-bottom: 6px;">Notes:</div><table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{notes_p1_html}</table></div>' if notes_p1_html else ''}
+<!-- ════════════════════════ PAGE 1: ANNEXURE A + ANNEXURE B ════════════════════════ -->
+{annex_a_html}
+{comp_table_html}
 
 <div class="page-break"></div>
 
-<!-- ════════════════════════ PAGE 2 ════════════════════════ -->
-{f'<div class="notes-block" style="margin-top: 0;"><table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{notes_p2_html}</table></div>' if notes_p2_html else ''}
+<!-- ════════════════════════ PAGE 2: NOTES + INSURANCE + TABLE I FBP ════════════════════════ -->
+{main_notes_html or ''}
 
-<div class="center bold" style="margin-top: 14px; margin-bottom: 10px; font-size: 9.8pt;">
+<div class="text-center bold" style="font-size: 9.5pt; margin-top: 6pt; margin-bottom: 4pt;">
     Break up of Flexible Compensation
 </div>
-<p style="font-size: 9.2pt; margin: 0 0 12px 0;">
+<p style="font-size: 8.4pt; text-align: justify; margin: 0 0 5pt 0;">
     Along with your Basic Salary and Provident Fund (PF), the following components are available in a way best suited for availing tax benefits.
 </p>
-
-<table class="annex-table" width="94%" cellpadding="0" cellspacing="0">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td colspan="4" class="navy center" style="font-size: 9.8pt;">Table I</td>
-    </tr>
-    <tr>
-        <td colspan="4" class="navy center" style="text-decoration: underline;">FLEXIBLE BENEFIT PLAN (FBP) STRUCTURE</td>
-    </tr>
-    <tr>
-        <td width="19%" class="navy center" style="width: 19%;">&nbsp;</td>
-        <td width="39%" class="navy center" style="width: 39%;">Description</td>
-        <td width="21%" class="navy center" style="width: 21%;">Monthly Amount</td>
-        <td width="21%" class="navy center" style="width: 21%;">Annual Amount</td>
-    </tr>
-    <tr>
-        <td rowspan="7" width="19%" class="grey center" style="width: 19%;">FLEXIBLE BENEFIT<br>PLAN (FBP)</td>
-        <td width="39%" class="center" style="width: 39%;">House Rent Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(hra_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(hra_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Children Education Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(child_edu_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(child_edu_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Internet Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(internet_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(internet_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Leave Travel Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(lta_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(lta_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Meal Coupon</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(meal_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(meal_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Conveyance Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(conveyance_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(conveyance_a)}</td>
-    </tr>
-    <tr>
-        <td width="39%" class="center" style="width: 39%;">Self-Education Allowance</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(self_edu_m)}</td>
-        <td width="21%" class="center" style="width: 21%;">{_fmt_amt(self_edu_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" width="58%" class="navy center" style="width: 58%;">Total FLEXIBLE BENEFIT PLAN (FBP)</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fbp_m)}</td>
-        <td width="21%" class="navy center" style="width: 21%;">{_fmt_amt(total_fbp_a)}</td>
-    </tr>
-</table>
-
-{f'<div class="notes-block"><table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{fbp_notes_p2_html}</table></div>' if fbp_notes_p2_html else ''}
+{fbp_table_html}
 
 <div class="page-break"></div>
 
-<!-- ════════════════════════ PAGE 3 ════════════════════════ -->
-{f'<div class="notes-block" style="margin-top: 0;">' + (f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{fbp_notes_p3_html}</table>' if fbp_notes_p3_html else '') + f'{separation_html}</div>' if (fbp_notes_p3_html or separation_html) else ''}
+<!-- ════════════════════════ PAGE 3: FBP NOTES ════════════════════════ -->
+{f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0" style="font-size: 8.8pt; line-height: 1.3;">{fbp_notes_html}</table>' if fbp_notes_html else '&nbsp;'}
 
 </body>
 </html>"""
 
-    pdf_bytes = html_to_pdf_modern(html)
+    pdf_bytes = _render_letterhead_html_pdf(
+        _build_html(""),
+        _build_html(letterhead_img_html),
+        pagesize=letter,
+    )
     safe = candidate_name_raw.replace(" ", "_").replace("/", "_")
     filename = f"Salary_Annexure_{safe}.pdf"
     return (filename, pdf_bytes, "application/pdf")
@@ -2163,7 +2476,15 @@ def compute_offer_compensation(annexure):
         float(getattr(annexure, "basic_da", 0) or 0) == 0
         and float(getattr(annexure, "gross_monthly", 0) or 0) == 0
     ):
-        calc = calculate_salary_annexure_from_ctc(int(stored_ctc_a))
+        calc = calculate_salary_annexure_from_ctc(
+            ctc_annual=stored_ctc_a,
+            grade="auto",
+            designation=getattr(annexure, "designation", None),
+            insurance=getattr(annexure, "employer_insurance", None),
+            include_pf=getattr(annexure, "include_pf", True),
+            include_pt=getattr(annexure, "include_pt", True),
+            pf_mode=getattr(annexure, "pf_mode", None),
+        )
         # convert the full dict from calculate_... to the expected float keys
         return {
             "basic_m": float(calc["basic_da"]), "basic_a": float(calc["basic_da"]) * 12,
@@ -3560,13 +3881,30 @@ def resolve_statutory_candidate_context(
     joining_date_obj = _parse_date_value(joining_date_raw) or today
     joining_date_str = joining_date_obj.strftime("%B %d, %Y")
 
-    dept_lower = department_raw.lower()
-    if "taxation" in dept_lower or "tax" in dept_lower:
+    team_raw = (extra.get("team") or "").strip()
+    if not team_raw:
+        try:
+            team_raw = candidate.job.mrf.team or ""
+        except Exception:
+            team_raw = ""
+    if not team_raw and onboarding_form:
+        team_raw = (getattr(onboarding_form, "team", None) or "").strip()
+
+    is_us_variant = _is_us_offer_variant(department_raw, team_raw, designation_raw)
+    if is_us_variant:
         probation_period = "6 months"
-        probation_words = "six (6) months"
+        probation_words = "6 (six) months"
     else:
         probation_period = "3 months"
-        probation_words = "three (3) months"
+        probation_words = "3 (three) months"
+
+    joining_bonus = _extract_joining_bonus(candidate, annexure, extra_data=extra)
+    annexure_notes = resolve_annexure_notes(
+        annexure=annexure,
+        variant="salary_annexure",
+        extra_data=extra,
+        joining_bonus=joining_bonus,
+    )
 
     notice_probation = (extra.get("notice_period_probation") or "1 Month").strip()
     notice_confirmation = (extra.get("notice_period_confirmation") or "2 Months").strip()
@@ -3673,6 +4011,8 @@ def resolve_statutory_candidate_context(
         "bond_duration": html_lib.escape(bond_duration_raw),
         "work_email": html_lib.escape(work_email_raw or "—"),
         "comp": comp,
+        "is_us_variant": is_us_variant,
+        "annexure_notes": annexure_notes,
     }
 
 
@@ -3758,15 +4098,68 @@ def _statutory_base_css():
         vertical-align: middle;
         word-wrap: break-word;
     }
-    .navy-hdr, .navy-sub {
-        background-color: #134F9D;
+    .navy-hdr, .navy-sub, .navy-cell {
+        background-color: #153D64;
         color: #FFFFFF;
         font-weight: bold;
     }
-    .grey-cell {
-        background-color: #D9D9D9;
+    .subhdr-cell {
+        background-color: #BFBFBF;
         color: #000000;
         font-weight: bold;
+    }
+    .grey-cell, .cat-grey-cell {
+        background-color: #C5C6C6;
+        color: #000000;
+        font-weight: bold;
+        text-align: center;
+        vertical-align: middle;
+    }
+    table.annex-a-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 9.8pt;
+        margin-bottom: 10pt;
+        table-layout: fixed;
+    }
+    table.annex-a-table td {
+        border: 0.75pt solid #000000;
+        padding: 4.5pt 8pt;
+        vertical-align: middle;
+        word-wrap: break-word;
+    }
+    table.annex-c-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8.6pt;
+        margin-bottom: 6pt;
+        table-layout: fixed;
+    }
+    table.annex-c-table td {
+        border: 0.75pt solid #000000;
+        padding: 2.5pt 6pt;
+        vertical-align: middle;
+        line-height: 1.15;
+        word-wrap: break-word;
+    }
+    table.notes-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8.5pt;
+        line-height: 1.25;
+        margin-bottom: 4pt;
+    }
+    table.notes-table td { border: none; }
+    table.ins-table {
+        width: 90%;
+        margin: 2pt 0 5pt 16pt;
+        border-collapse: collapse;
+        font-size: 8.4pt;
+        line-height: 1.2;
+    }
+    table.ins-table td {
+        border: none;
+        padding: 1.2pt 4pt 1.2pt 0;
     }
     .text-center { text-align: center; }
     .text-right { text-align: right; }
@@ -3791,7 +4184,9 @@ def _statutory_base_css():
 
 
 def _build_service_agreement_annex_b_html(ctx):
-    """Build Annexure A & Annexure B (Compensation & Benefits + Table I FBP) for Service Agreement."""
+    """Build Annexure A & Annexure B (Compensation & Benefits + Table I FBP) matching Final SA_General / Final SA_US Taxation."""
+    import html as html_lib
+
     c = ctx["comp"]
     cand = ctx["candidate_name"]
     desig = ctx["designation"]
@@ -3801,149 +4196,50 @@ def _build_service_agreement_annex_b_html(ctx):
     probation = ctx["probation_period"]
     notice_prob = ctx["notice_probation"]
     notice_conf = ctx["notice_confirmation"]
+    resolved_notes = ctx.get("annexure_notes") or resolve_annexure_notes(variant="salary_annexure")
 
-    stat_m, stat_a = c["stat_b_m"], c["stat_b_a"]
-    total_fixed_m, total_fixed_a = c["total_fixed_m"], c["total_fixed_a"]
-    var_total_m, var_total_a = c["var_d_m"], c["var_d_a"]
+    annex_a_html = _build_sa_annex_a_table_html(
+        cand,
+        desig,
+        dept,
+        doj,
+        reg_addr,
+        probation,
+        notice_prob,
+        notice_conf,
+        table_class="annex-a-table",
+    )
+    comp_table_html = _build_sa_compensation_table_html(
+        "ANNEXURE &ndash; B",
+        cand,
+        desig,
+        c,
+        table_class="annex-c-table",
+    )
+    notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib)
+    fbp_table_html = _build_sa_fbp_table_html(c, table_class="annex-c-table")
+
+    fbp_entries = list(resolved_notes["fbp_notes"])
+    if resolved_notes.get("separation_note"):
+        fbp_entries.append(resolved_notes["separation_note"])
+    fbp_notes_html = _render_note_rows_html(
+        fbp_entries,
+        start_index=1,
+        td_num_style='width:4%; padding:2pt 4pt 2pt 2pt; border:none; vertical-align:top;',
+        td_body_style='width:96%; padding:2pt 0; border:none; vertical-align:top; text-align:justify;',
+        html_lib_mod=html_lib,
+    )
 
     return f"""
 <div class="page-break"></div>
 
-<table class="offer-table" width="100%" cellpadding="0" cellspacing="0">
-    <colgroup>
-        <col style="width: 45%;">
-        <col style="width: 55%;">
-    </colgroup>
-    <tr>
-        <td colspan="2" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Annexure A</td>
-    </tr>
-    <tr><td class="bold">Name:</td><td>{cand}</td></tr>
-    <tr><td class="bold">Designation:</td><td>{desig}</td></tr>
-    <tr><td class="bold">Department:</td><td>{dept}</td></tr>
-    <tr><td class="bold">Date of Joining:</td><td>{doj}</td></tr>
-    <tr><td class="bold">Registered Office Address:</td><td>{reg_addr}</td></tr>
-    <tr><td class="bold">Probation Period:</td><td>{probation}</td></tr>
-    <tr><td class="bold">Notice Period (On Probation):</td><td>{notice_prob}</td></tr>
-    <tr><td class="bold">Notice Period (After Confirmation):</td><td>{notice_conf}</td></tr>
-</table>
+{annex_a_html}
 
 <div class="page-break"></div>
 
-<table class="offer-table" width="100%" cellpadding="0" cellspacing="0" style="font-size:9.2pt;">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr>
-        <td colspan="4" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">ANNEXURE &ndash; B</td>
-    </tr>
-    <tr>
-        <td colspan="4" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;text-decoration:underline;">Compensation &amp; Benefits Statement*</td>
-    </tr>
-    <tr>
-        <td rowspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Employee Details</td>
-        <td class="text-center bold">Name:</td>
-        <td colspan="2" class="text-center bold">{cand}</td>
-    </tr>
-    <tr>
-        <td class="text-center bold">Designation:</td>
-        <td colspan="2" class="text-center bold">{desig}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">A. Fixed Pay Components</td>
-        <td bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Monthly Amount</td>
-        <td bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Annual Amount</td>
-    </tr>
-    <tr>
-        <td rowspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Fixed Pay<br>Components</td>
-        <td class="text-center">Basic Salary (Incl. DA)</td>
-        <td class="text-center">{_fmt_amt(c["basic_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["basic_a"])}</td>
-    </tr>
-    <tr>
-        <td class="text-center">Flexible Benefit Plan (FBP) (Table I)</td>
-        <td class="text-center">{_fmt_amt(c["total_fbp_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["total_fbp_a"])}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Gross Fixed Compensation (A)</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["gross_m"])}</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["gross_a"])}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">B. Statutory Employer Contributions</td>
-        <td class="text-center">&nbsp;</td>
-        <td class="text-center">&nbsp;</td>
-    </tr>
-    <tr>
-        <td rowspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Statutory Employer<br>Contributions</td>
-        <td class="text-center">Employer PF</td>
-        <td class="text-center">{_fmt_amt(c["emp_pf_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["emp_pf_a"])}</td>
-    </tr>
-    <tr>
-        <td class="text-center">Employer ESIC</td>
-        <td class="text-center">{_fmt_amt(c["emp_esic_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["emp_esic_a"])}</td>
-    </tr>
-    <tr>
-        <td colspan="2" class="text-center bold">Total Statutory Employer Contributions (B)</td>
-        <td class="text-center bold">{_fmt_amt(stat_m)}</td>
-        <td class="text-center bold">{_fmt_amt(stat_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">C. Total Fixed Compensation (C = A+B)</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(total_fixed_m)}</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(total_fixed_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">D. VARIABLE PAY &amp; EMPLOYEE BENEFITS</td>
-        <td class="text-center">&nbsp;</td>
-        <td class="text-center">&nbsp;</td>
-    </tr>
-    <tr>
-        <td rowspan="3" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">Variable Pay &amp;<br>Employee Benefits</td>
-        <td class="text-center">Insurance</td>
-        <td class="text-center">{_fmt_amt(c["emp_ins_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["emp_ins_a"])}</td>
-    </tr>
-    <tr>
-        <td class="text-center">Variable Pay</td>
-        <td class="text-center">{_fmt_amt(c["emp_var_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["emp_var_a"])}</td>
-    </tr>
-    <tr>
-        <td class="text-center">Gratuity</td>
-        <td class="text-center">{_fmt_amt(c["emp_grat_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["emp_grat_a"])}</td>
-    </tr>
-    <tr>
-        <td colspan="2" bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Total Variable Pay &amp; Employee Benefits (D)</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(var_total_m)}</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(var_total_a)}</td>
-    </tr>
-    <tr>
-        <td colspan="2" class="text-center bold">Total Cost to the Company (E = C+D)</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["ctc_m"])}</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["ctc_a"])}</td>
-    </tr>
-</table>
+{comp_table_html}
 
-<div style="font-size:8.8pt;line-height:1.3;margin-bottom:10pt;">
-    <strong>Notes:</strong>
-    <ol style="margin:3pt 0 0 0;padding-left:16pt;">
-        <li>Gratuity is indicative in nature and payable subject to eligibility under applicable laws.</li>
-        <li>TDS will be computed as per the income tax rule.</li>
-        <li>All other terms and conditions of employment remain the same.</li>
-        <li>Variable Pay is discretionary in nature and shall be payable subject to individual performance, Company performance, and applicable Company policies. Variable Pay will be released to those Crafters who are active Crafter (i.e., not resigned and not serving notice period).</li>
-        <li>The retention benefits will be provided as per policy as communicated by HR from time to time.</li>
-        <li>The Company reserves the right to revise or restructure compensation components and policies based on business or legal requirements.</li>
-        <li>This letter is confidential and should be read along with the appointment letter and Company HR policies.</li>
-        <li>This compensation structure does not guarantee continued employment or a fixed duration of employment.</li>
-    </ol>
-</div>
+{notes_html}
 
 <div class="page-break"></div>
 
@@ -3952,51 +4248,9 @@ def _build_service_agreement_annex_b_html(ctx):
     Along with your Basic Salary and Provident Fund (PF), the following components are available in a way best suited for availing tax benefits.
 </p>
 
-<table class="offer-table" width="100%" cellpadding="0" cellspacing="0" style="font-size:9pt;">
-    <colgroup>
-        <col style="width: 19%;">
-        <col style="width: 39%;">
-        <col style="width: 21%;">
-        <col style="width: 21%;">
-    </colgroup>
-    <tr><td colspan="4" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Table I</td></tr>
-    <tr><td colspan="4" bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;text-decoration:underline;">FLEXIBLE BENEFIT PLAN (FBP) STRUCTURE</td></tr>
-    <tr>
-        <td bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;">&nbsp;</td>
-        <td bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Description</td>
-        <td bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Monthly Amount</td>
-        <td bgcolor="#134F9D" class="navy-hdr text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Annual Amount</td>
-    </tr>
-    <tr>
-        <td rowspan="7" bgcolor="#D9D9D9" class="grey-cell text-center" style="background-color:#D9D9D9;">FLEXIBLE BENEFIT<br>PLAN (FBP)</td>
-        <td class="text-center">House Rent Allowance</td>
-        <td class="text-center">{_fmt_amt(c["hra_m"])}</td>
-        <td class="text-center">{_fmt_amt(c["hra_a"])}</td>
-    </tr>
-    <tr><td class="text-center">Children Education Allowance</td><td class="text-center">{_fmt_amt(c["child_edu_m"])}</td><td class="text-center">{_fmt_amt(c["child_edu_a"])}</td></tr>
-    <tr><td class="text-center">Internet Allowance</td><td class="text-center">{_fmt_amt(c["tel_m"])}</td><td class="text-center">{_fmt_amt(c["tel_a"])}</td></tr>
-    <tr><td class="text-center">Leave Travel Allowance</td><td class="text-center">{_fmt_amt(c["lta_m"])}</td><td class="text-center">{_fmt_amt(c["lta_a"])}</td></tr>
-    <tr><td class="text-center">Meal Coupon</td><td class="text-center">{_fmt_amt(c["meal_m"])}</td><td class="text-center">{_fmt_amt(c["meal_a"])}</td></tr>
-    <tr><td class="text-center">Conveyance Allowance</td><td class="text-center">{_fmt_amt(c["conveyance_m"])}</td><td class="text-center">{_fmt_amt(c["conveyance_a"])}</td></tr>
-    <tr><td class="text-center">Self-Education Allowance</td><td class="text-center">{_fmt_amt(c["table1_self_edu_m"])}</td><td class="text-center">{_fmt_amt(c["table1_self_edu_a"])}</td></tr>
-    <tr>
-        <td colspan="2" bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">Total FLEXIBLE BENEFIT PLAN (FBP)</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["total_fbp_m"])}</td>
-        <td bgcolor="#134F9D" class="navy-sub text-center" style="background-color:#134F9D;color:#FFFFFF;font-weight:bold;">{_fmt_amt(c["total_fbp_a"])}</td>
-    </tr>
-</table>
+{fbp_table_html}
 
-<div style="font-size:8.8pt;line-height:1.35;">
-    <ol style="margin:4pt 0 0 0;padding-left:16pt;">
-        <li>Indicative take-home pay may vary due to income tax deductions, statutory deductions, employee benefit selections, attendance adjustments, or changes in applicable laws.</li>
-        <li>FBP reimbursements, except Conveyance Allowance and Self Education Allowance, may be claimed under the old tax regime subject to valid supporting documents and applicable tax laws.</li>
-        <li>Meal coupon benefits shall be governed by applicable tax laws and Company policy and may be availed under both old and new tax regimes, subject to prevailing regulations.</li>
-        <li>Flexible benefits, reimbursements, and allowances are subject to Company policy and applicable statutory/tax regulations.</li>
-        <li>Any unclaimed FBP amounts may be treated as taxable income at the end of the financial year, in accordance with applicable tax laws.</li>
-        <li>The Company does not guarantee tax savings under FBP, and Crafters are encouraged to consult a tax advisor for personalized guidance.</li>
-    </ol>
-    <p style="margin-top:8pt;">In the event of separation from the Company, eligibility for FBP reimbursements will be governed by Company policy and applicable cut-off timelines.</p>
-</div>
+{f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{fbp_notes_html}</table>' if fbp_notes_html else ''}
 """
 
 
@@ -4029,6 +4283,15 @@ def generate_service_agreement_pdf(
     )
     date_line = "Date:" if for_esign else f"Date: {ctx['today_formatted']}"
     annex_b_html = _build_service_agreement_annex_b_html(ctx)
+    busy_periods_clause_html = (
+        '<li><strong>Busy Periods.</strong> The Employee acknowledges that due to the nature of the '
+        "Company&rsquo;s business, there may be certain busy periods during the financial year, including "
+        'but not limited to tax season, audit closures and statutory filing deadlines, which may require '
+        'the Employee to work beyond regular working hours, as reasonably necessary to meet client and '
+        'operational requirements.</li>'
+        if ctx.get("is_us_variant")
+        else ""
+    )
 
     def _build_html(bg_img_html):
         return f"""<!DOCTYPE html>
@@ -4109,6 +4372,7 @@ def generate_service_agreement_pdf(
         <ol class="sub-list">
             <li>The Employee&rsquo;s working hours shall be as company policy. Subject to applicable laws, the Company may, at its sole discretion, change the working hours of the Employee by providing prior notice to the Employee.</li>
             <li>During the period of his/her employment, the Employee shall be punctual in attendance and diligent in his/her work and the Employee shall devote all his/her working time and the best of his/her abilities, exclusively for the benefit of the Company. The Employee further agrees to obey all orders of and carry out all duties entrusted to his/her from time-to-time by his/her Senior Executive. The Employee may be required to work such further hours as may be necessary to fulfill his/her duties or the needs of the business. Whenever possible, Senior Executive will give the Employee reasonable notice of any additional hours.</li>
+            {busy_periods_clause_html}
         </ol>
     </li>
     <li>
