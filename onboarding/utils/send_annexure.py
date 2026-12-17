@@ -1,8 +1,33 @@
 import logging
+from datetime import datetime
+from django.conf import settings
 from .sender import send_email,send_text
 from accounts.models import User
+from .templates import NOTIFY_INTERNAL_HTML_TEMPLATES
 
 logger = logging.getLogger(__name__)
+
+
+def format_annexure_date(date_value):
+    """Format date to readable format (not ISO)."""
+    if not date_value:
+        return "-"
+    if isinstance(date_value, str):
+        try:
+            # Handle ISO strings
+            if 'T' in date_value or 'Z' in date_value:
+                cleaned = date_value.replace('Z', '+00:00').split('+')[0].split('.')[0]
+                date_value = datetime.fromisoformat(cleaned)
+            else:
+                date_value = datetime.fromisoformat(date_value)
+        except ValueError:
+            return date_value
+    try:
+        if hasattr(date_value, 'strftime'):
+            return date_value.strftime("%d %b %Y")
+        return str(date_value)
+    except:
+        return str(date_value)
 
 def send_salary_annexure_email(annexure, requested_by):
     """
@@ -29,6 +54,19 @@ def send_salary_annexure_email(annexure, requested_by):
     # =========================
 
     def build_html_content(approver):
+        # Format dates and numbers for readability (non-ISO, Indian number formatting)
+        formatted_effective_from = format_annexure_date(getattr(annexure, "effective_from", None))
+        formatted_created_at = format_annexure_date(getattr(annexure, "created_at", None))
+        formatted_updated_at = format_annexure_date(getattr(annexure, "updated_at", None))
+
+        def fmt_num(val):
+            if val is None:
+                return "-"
+            try:
+                return f"{float(val):,.0f}"
+            except (ValueError, TypeError):
+                return str(val)
+
         return f"""
     <html>
     <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
@@ -69,19 +107,19 @@ def send_salary_annexure_email(annexure, requested_by):
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Effective From</td>
-                                        <td style="border:1px solid #e2e8f0;">{annexure.effective_from}</td>
+                                        <td style="border:1px solid #e2e8f0;">{formatted_effective_from}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Gross Monthly</td>
-                                        <td style="border:1px solid #e2e8f0;font-weight:500;">{annexure.gross_monthly}</td>
+                                        <td style="border:1px solid #e2e8f0;font-weight:500;">₹{fmt_num(annexure.gross_monthly)}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Net Monthly</td>
-                                        <td style="border:1px solid #e2e8f0;font-weight:500;">{annexure.net_monthly}</td>
+                                        <td style="border:1px solid #e2e8f0;font-weight:500;">₹{fmt_num(annexure.net_monthly)}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">CTC Annual</td>
-                                        <td style="border:1px solid #e2e8f0;font-weight:500;">{annexure.ctc_annual}</td>
+                                        <td style="border:1px solid #e2e8f0;font-weight:500;">₹{fmt_num(annexure.ctc_annual)}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Status</td>
@@ -101,11 +139,11 @@ def send_salary_annexure_email(annexure, requested_by):
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Created At</td>
-                                        <td style="border:1px solid #e2e8f0;">{annexure.created_at}</td>
+                                        <td style="border:1px solid #e2e8f0;">{formatted_created_at}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Updated At</td>
-                                        <td style="border:1px solid #e2e8f0;">{annexure.updated_at}</td>
+                                        <td style="border:1px solid #e2e8f0;">{formatted_updated_at}</td>
                                     </tr>
                                     <tr>
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Notes</td>
@@ -121,44 +159,44 @@ def send_salary_annexure_email(annexure, requested_by):
                                 <table border="1" cellpadding="10" cellspacing="0" width="100%" style="border-collapse:collapse;border-color:#e2e8f0;font-size:15px;">
                                     <tr style="background:#f8fafc;">
                                         <td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Basic + DA</td>
-                                        <td style="text-align:right;border:1px solid #e2e8f0;">{annexure.basic_da}</td>
+                                        <td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.basic_da)}</td>
                                     </tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Basket Allowances</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.basket_allowances}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">HRA</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.hra}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Medical Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.medical_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Leave Travel Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.leave_travel_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Telephone / Internet</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.telephone_internet_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Books & Periodicals</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.books_periodicals}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Uniform Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.uniform_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Driver Salary</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.driver_salary}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Car Maintenance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.car_maintenance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Meals Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.meals_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Special Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.special_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Children Education Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.children_education_allowance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Conveyance Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.conveyance_allowance}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Basket Allowances</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.basket_allowances)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">HRA</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.hra)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Medical Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.medical_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Leave Travel Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.leave_travel_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Telephone / Internet</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.telephone_internet_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Books & Periodicals</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.books_periodicals)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Uniform Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.uniform_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Driver Salary</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.driver_salary)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Car Maintenance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.car_maintenance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Meals Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.meals_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Special Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.special_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Children Education Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.children_education_allowance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Conveyance Allowance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.conveyance_allowance)}</td></tr>
                                 </table>
                                 
                                 <h3 style="margin:32px 0 12px 0;color:#1f2937;font-size:18px;font-weight:600;">Employer Contributions</h3>
                                 <table border="1" cellpadding="10" cellspacing="0" width="100%" style="border-collapse:collapse;border-color:#e2e8f0;font-size:15px;">
-                                    <tr><td style="border:1px solid #e2e8f0;">Employer PF</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employer_pf}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Employer Insurance</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employer_insurance}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Employer Variable</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employer_variable_component}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Employer Gratuity</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employer_gratuity}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Employer ESIC</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employer_esic}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employer PF</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_pf)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employer Insurance</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_insurance)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employer Variable</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_variable_component)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employer Gratuity</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_gratuity)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employer ESIC</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_esic)}</td></tr>
                                     <tr style="background:#f0fdf4;">
                                         <td style="font-weight:700;color:#166534;border:1px solid #e2e8f0;">Total Employer Cost</td>
-                                        <td style="text-align:right;font-weight:700;color:#166534;border:1px solid #e2e8f0;">{annexure.employer_total}</td>
+                                        <td style="text-align:right;font-weight:700;color:#166534;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employer_total)}</td>
                                     </tr>
                                 </table>
                                 
                                 <h3 style="margin:32px 0 12px 0;color:#1f2937;font-size:18px;font-weight:600;">Employee Deductions</h3>
                                 <table border="1" cellpadding="10" cellspacing="0" width="100%" style="border-collapse:collapse;border-color:#e2e8f0;font-size:15px;">
-                                    <tr><td style="border:1px solid #e2e8f0;">Employee PF</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employee_pf}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Professional Tax</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employee_pt}</td></tr>
-                                    <tr><td style="border:1px solid #e2e8f0;">Employee ESIC</td><td style="text-align:right;border:1px solid #e2e8f0;">{annexure.employee_esic}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employee PF</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employee_pf)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Professional Tax</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employee_pt)}</td></tr>
+                                    <tr><td style="border:1px solid #e2e8f0;">Employee ESIC</td><td style="text-align:right;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employee_esic)}</td></tr>
                                     <tr style="background:#fef2f2;">
                                         <td style="font-weight:700;color:#991b1b;border:1px solid #e2e8f0;">Total Deductions</td>
-                                        <td style="text-align:right;font-weight:700;color:#991b1b;border:1px solid #e2e8f0;">{annexure.employee_total}</td>
+                                        <td style="text-align:right;font-weight:700;color:#991b1b;border:1px solid #e2e8f0;">₹{fmt_num(annexure.employee_total)}</td>
                                     </tr>
                                 </table>
                                 
@@ -391,54 +429,70 @@ def send_candidate_annexure_portal_email(annexure, portal_url, requested_by=None
 
 
 def send_hr_annexure_decision_email(annexure, decision, reason=""):
-    """Notify HR / preparer when a candidate approves or rejects their Salary Annexure in the portal."""
+    """Notify ONLY the person who generated the annexure when a candidate approves or rejects it.
+    Uses formatted dates (non-ISO) and new templates. Only sends to prepared_by (the generator)."""
     import html as html_lib
+    from .templates import NOTIFY_INTERNAL_HTML_TEMPLATES
 
     candidate = annexure.job_application
-    recipients = []
-    if getattr(annexure, "prepared_by", None) and getattr(annexure.prepared_by, "email", None):
-        recipients.append(annexure.prepared_by.email)
-    job = getattr(candidate, "job", None)
-    if job:
-        assigned_hr = getattr(job, "assigned_to_internal_hr", None)
-        if assigned_hr and getattr(assigned_hr, "email", None):
-            recipients.append(assigned_hr.email)
-        if hasattr(job, "assigned_internal_hrs"):
-            recipients.extend(u.email for u in job.assigned_internal_hrs.all() if getattr(u, "email", None))
-    for mgr in User.objects.filter(role="hr_manager", is_active=True):
-        if getattr(mgr, "email", None):
-            recipients.append(mgr.email)
-    unique_recipients = list(dict.fromkeys(e.strip() for e in recipients if e and e.strip()))
-    if not unique_recipients:
+
+    # ONLY send to who generated the annexure (prepared_by)
+    prepared_by = getattr(annexure, "prepared_by", None)
+    if not prepared_by or not getattr(prepared_by, "email", None):
+        logger.warning("No prepared_by email for annexure %s. Skipping decision notification.", annexure.id)
         return []
 
-    is_approved = str(decision).lower() == "approve"
-    status_word = "Approved" if is_approved else "Rejected"
-    cand_name = html_lib.escape(str(getattr(candidate, "candidate_name", None) or "Candidate"))
-    desig = html_lib.escape(str(getattr(annexure, "designation", None) or ""))
+    unique_recipients = [prepared_by.email.strip()]
+
+    is_approved = str(decision).lower() in ("approve", "approved")
+    status_word = "approved" if is_approved else "rejected"
+    template_key = f"annexure_{status_word}"
     version = (getattr(annexure, "revision_count", 0) or 0) + 1
-    reason_block = (
-        f"<p><strong>Rejection Reason:</strong> {html_lib.escape(reason)}</p>"
-        f"<p>Please review the feedback, edit the annexure, save a new version, and resend to the candidate.</p>"
-        if not is_approved
-        else "<p>You may now keep the approved annexure or proceed to create and customize the Offer Letter.</p>"
+
+    # Format dates (non-ISO)
+    formatted_effective_from = format_annexure_date(getattr(annexure, "effective_from", None))
+
+    ctc_annual = getattr(annexure, "ctc_annual", None)
+    if ctc_annual is not None:
+        try:
+            ctc_annual = int(round(float(ctc_annual)))
+        except (ValueError, TypeError):
+            ctc_annual = str(ctc_annual)
+
+    template_context = {
+        "candidate": candidate,
+        "candidate_name": getattr(candidate, "candidate_name", "Candidate"),
+        "candidate_id": getattr(candidate, "id", ""),
+        "prepared_by": getattr(prepared_by, "name", getattr(prepared_by, "username", "HR")),
+        "version": version,
+        "formatted_effective_from": formatted_effective_from,
+        "annexure_ctc_annual": ctc_annual,
+        "rejection_reason": reason or "No specific reason provided",
+        "FRONTEND_URL": getattr(settings, "FRONTEND_URL", "https://hrms.knowcraft.in"),
+    }
+
+    html_template = NOTIFY_INTERNAL_HTML_TEMPLATES.get(
+        template_key,
+        f"<p>Candidate has {status_word} the annexure. Reason: {reason}</p>"
     )
-    html_body = (
-        f"<p>Hello HR Team,</p>"
-        f"<p>Candidate <strong>{cand_name}</strong> ({desig}) has <strong>{status_word}</strong> "
-        f"Salary Annexure v{version}.</p>"
-        f"{reason_block}"
-    )
-    subject = f"Candidate {status_word} Salary Annexure (v{version}) - {getattr(candidate, 'candidate_name', 'Candidate')}"
+    subject = f"Annexure {status_word.title()} by Candidate - {getattr(candidate, 'candidate_name', 'Candidate')} (v{version})"
     for email_addr in unique_recipients:
+        try:
+            rendered_html = html_template.format(**template_context)
+        except Exception as fmt_err:
+            logger.warning("Template formatting error for annexure %s: %s. Falling back to plain text.", annexure.id, fmt_err)
+            rendered_html = html_template
+
         send_email(
             subject=subject,
-            text=f"{getattr(candidate, 'candidate_name', 'Candidate')} {status_word.lower()} Salary Annexure v{version}. Reason: {reason}",
+            text=f"Annexure {status_word} by candidate. Reason: {reason or '-'}",
             to=email_addr,
-            template=html_body,
-            event=f"candidate_annexure_{status_word.lower()}",
+            template=rendered_html,
+            event=f"annexure_{status_word}",
             email_type="internal",
             candidate=candidate,
         )
+
+    logger.info("Annexure %s notification sent ONLY to generator (%s)", status_word, prepared_by)
     return unique_recipients
 

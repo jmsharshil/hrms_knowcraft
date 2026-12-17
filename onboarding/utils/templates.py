@@ -3052,6 +3052,99 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
     </html>
     """,
 
+    "annexure_approved": f"""
+    <html>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+            <tr>
+                <td align="center" style="padding:30px 15px;">
+                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                        <tr>
+                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
+                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            </td>
+                        </tr>
+                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
+                        <tr>
+                            <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
+                                <h2 style="margin:0 0 22px 0;color:#10b981;font-size:24px;font-weight:600;">Salary Annexure Approved by Candidate</h2>
+                                <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed and approved the Salary Annexure (v{{version}}).</p>
+                                <p style="margin:0 0 16px 0;">All terms have been accepted. You may now proceed with generating the final Offer Letter and completing the onboarding process.</p>
+                                <table border="0" cellpadding="0" cellspacing="0" style="width:100%;background-color:#f0fdf4;border:1px solid #86efac;border-radius:6px;margin:16px 0;">
+                                    <tr>
+                                        <td style="padding:12px 16px;">
+                                            <strong>Effective From:</strong> {{formatted_effective_from}}<br>
+                                            <strong>CTC (Annual):</strong> ₹{{annexure_ctc_annual or '-'}}
+                                        </td>
+                                    </tr>
+                                </table>
+                                <p style="margin:25px 0 30px 0;text-align:center;">
+                                    <a href="{{FRONTEND_URL}}/onboarding/task-list/{{candidate_id}}" 
+                                       style="background-color:#10b981;color:#ffffff;padding:14px 32px;text-decoration:none;border-radius:6px;font-weight:600;font-size:16px;display:inline-block;">Open in HRMS &amp; Generate Offer</a>
+                                </p>
+                                <br>
+                                <p style="margin:20px 0 6px 0;color:#555555;">Warm Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">Team – HR</p>
+                                <p style="margin:4px 0 0 0;color:#555555;font-weight:700;">Knowcraft Analytics Private Limited.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+""",
+
+    "annexure_rejected": f"""
+    <html>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+            <tr>
+                <td align="center" style="padding:30px 15px;">
+                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                        <tr>
+                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
+                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            </td>
+                        </tr>
+                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
+                        <tr>
+                            <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
+                                <h2 style="margin:0 0 22px 0;color:#ef4444;font-size:24px;font-weight:600;">Salary Annexure Rejected by Candidate</h2>
+                                <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed the Salary Annexure (v{{version}}) and has **rejected** it.</p>
+                                <p style="margin:0 0 16px 0;color:#b91c1c;"><strong>Rejection Reason:</strong> {{rejection_reason or 'No reason provided'}}</p>
+                                <p style="margin:0 0 16px 0;">Please review the candidate's feedback, update the annexure accordingly, save a new revision, and resend it to the candidate for approval.</p>
+                                <p style="margin:25px 0 30px 0;text-align:center;">
+                                    <a href="{{FRONTEND_URL}}/onboarding/task-list/{{candidate_id}}" 
+                                       style="background-color:#ef4444;color:#ffffff;padding:14px 32px;text-decoration:none;border-radius:6px;font-weight:600;font-size:16px;display:inline-block;">Review &amp; Revise Annexure</a>
+                                </p>
+                                <br>
+                                <p style="margin:20px 0 6px 0;color:#555555;">Warm Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">Team – HR</p>
+                                <p style="margin:4px 0 0 0;color:#555555;font-weight:700;">Knowcraft Analytics Private Limited.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+""",
+
     # ── Gap 9: Missing post-joining internal notification templates ──────────
 
     "doj_minus_15_it_team": f"""
