@@ -103,9 +103,32 @@ def run_bgv_schedule_check():
     """
     Find all CandidateBGV records with status='pending_schedule'
     whose bgv_scheduled_date <= today, and initiate BGV for them.
+
+    RESTRICTION: Skip (and cancel) any where the linked JobApplication has moved
+    to a terminal rejection state (offer_rejected, backed_out, etc.) *after*
+    the BGV record was created at offer_accepted time. This prevents unwanted
+    BGV initiation links/emails for candidates who later withdraw.
     """
     from .models import CandidateBGV
     from .services import send_notification_for_bgv
+    from jobs.models import JobApplication  # for status constants
+
+    # Terminal states that should block BGV scheduling (after offer_accepted)
+    REJECTION_STATUSES = {
+        "offer_rejected",
+        "backed_out",
+        "rejected",
+        "duplicate_rejected",
+        "approval_rejected",
+        "interview_rejected_1",
+        "interview_rejected_2",
+        "interview_rejected_3",
+        "interview_rejected_final",
+        "interview_rejected_management_client",
+        "terminated_bgv",
+        "terminated_misconduct",
+        "terminated_other",
+    }
 
     print("[BGV SCHEDULER] Starting check for scheduled BGV triggers...")
 
@@ -115,7 +138,9 @@ def run_bgv_schedule_check():
                 status="pending_schedule",
                 bgv_scheduled_date__lte=date.today(),
                 bgv_scheduled_date__isnull=False,
-            ).select_related("candidate")
+            )
+            .exclude(candidate__status__in=REJECTION_STATUSES)
+            .select_related("candidate")
         )
 
         if not pending_bgvs:
@@ -123,6 +148,8 @@ def run_bgv_schedule_check():
             return
 
         from django.db import transaction
+        processed = 0
+        skipped = 0
         for bgv_record in pending_bgvs:
             with transaction.atomic():
                 locked_bgv = CandidateBGV.objects.select_for_update(skip_locked=True).filter(
@@ -132,6 +159,18 @@ def run_bgv_schedule_check():
                 if not locked_bgv:
                     continue
                 candidate = locked_bgv.candidate
+                if candidate.status in REJECTION_STATUSES:
+                    print(
+                        f"[BGV SCHEDULER] Skipping BGV initiation for {candidate.candidate_name} "
+                        f"(app={candidate.id}, status={candidate.status}) — candidate backed out/rejected"
+                    )
+                    if locked_bgv.status != "cancelled":
+                        locked_bgv.status = "cancelled"
+                        locked_bgv.remarks = f"Cancelled due to application status change to {candidate.status}"
+                        locked_bgv.save(update_fields=["status", "remarks"])
+                    skipped += 1
+                    continue
+
                 print(
                     f"[BGV SCHEDULER] Sending BGV initiation link to experienced candidate "
                     f"{candidate.candidate_name} (app={candidate.id}, "
@@ -143,14 +182,17 @@ def run_bgv_schedule_check():
                         "BGV initiation link sent to scheduled candidate %s (app=%s)",
                         candidate.candidate_name, candidate.id,
                     )
+                    processed += 1
                 except Exception as exc:
                     logger.exception(
                         "Failed to send BGV initiation link to candidate %s (app=%s): %s",
                         candidate.candidate_name, candidate.id, exc,
                     )
+                    processed += 1  # count as attempted
 
         print(
-            f"[BGV SCHEDULER] Processed {len(pending_bgvs)} scheduled BGV records."
+            f"[BGV SCHEDULER] Processed {processed} scheduled BGV records "
+            f"(skipped {skipped} due to rejection/backout status)."
         )
 
     except Exception as exc:
