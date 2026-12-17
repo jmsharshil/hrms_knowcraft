@@ -235,12 +235,12 @@ class SchedulerConfig(AppConfig):
                 "delay_seconds": 10,             # first run after 10s
                 "max_retries": 3,
             },
-            {
-                "task_type": "bgv_schedule_check",   # ← sends BGV form email on scheduled_date
-                "interval_seconds": 3600,            # 1 hour (frequent enough for date-based triggers)
-                "delay_seconds": 45,                 # first run shortly after startup
-                "max_retries": 3,
-            },
+            # {
+            #     "task_type": "bgv_schedule_check",   # ← sends BGV form email on scheduled_date
+            #     "interval_seconds": 3600,            # 1 hour (frequent enough for date-based triggers)
+            #     "delay_seconds": 45,                 # first run shortly after startup
+            #     "max_retries": 3,
+            # },
             {
                 "task_type": "audit_log_flush",
                 "interval_seconds": 300,         # 5 minutes
