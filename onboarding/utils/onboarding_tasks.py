@@ -14,6 +14,7 @@ from .notifications import (
     resolve_welcome_office_address,
     resolve_welcome_work_type,
     send_welcome_email,
+    send_day0_candidate_welcome_email,
 )
 from .task_generation import create_milestone_tasks, create_task
 from .esign_tasks import generate_esign_documents, send_documents_for_esign, send_esign_reminders
@@ -377,6 +378,24 @@ def daily_onboarding_check():
             if send_joining_day_manager_email(app):
                 app.is_joining_day_manager_email_sent = True
                 app.save(update_fields=['is_joining_day_manager_email_sent'])
+
+        # ── DOJ 0 — Day 0 candidate welcome (photo + work email; CC kall@knowcraft.in) ──
+        if days_until_joining <= 0:
+            try:
+                from onboarding.models import EmailLog
+                already_sent = EmailLog.objects.filter(
+                    candidate=app,
+                    subject__icontains="Welcome Aboard",
+                    status__in=["sent", "skipped"],
+                ).exists()
+            except Exception:
+                already_sent = False
+            if not already_sent:
+                logger.info(f"DOJ 0 for candidate {app.candidate_name}. Sending Day 0 candidate welcome email.")
+                try:
+                    send_day0_candidate_welcome_email(app, cc=["kall@knowcraft.in"])
+                except Exception as e:
+                    logger.exception(f"Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
 
         # ── DOJ - 15 Days ───────────────────────────────────────
         if days_until_joining <= 15 and not getattr(app, 'is_doj_minus_15_triggered', False) and app.status != "joined":

@@ -1,6 +1,78 @@
 # cc_rules.py
 from accounts.models import User
 
+HR_ONBOARDING_CC_EMAIL = "hr@knowcraft.in"
+
+
+def normalize_single_recipient_and_cc(
+    primary_recipients,
+    cc_recipients=None,
+    always_cc_hr=True,
+    exclude_emails=("talent@knowcraft.in",),
+):
+    """
+    Collapse one or more primary recipients down to a single `To` address and
+    return `(primary_to, cc_list)` where:
+    - `primary_to` appears at most once and NEVER appears inside `cc_list`.
+    - `cc_list` is deduplicated case-insensitively in insertion order.
+    - When `always_cc_hr` is True and other primary recipients exist,
+      `hr@knowcraft.in` is guaranteed to be in `cc_list` rather than `primary_to`.
+    """
+    if isinstance(primary_recipients, str):
+        raw_primary = [primary_recipients]
+    elif primary_recipients is None:
+        raw_primary = []
+    else:
+        raw_primary = list(primary_recipients)
+
+    cleaned_primary = []
+    seen_primary = set()
+    for item in raw_primary:
+        addr = str(item or "").strip()
+        addr_norm = addr.lower()
+        if not addr or addr_norm in seen_primary:
+            continue
+        seen_primary.add(addr_norm)
+        cleaned_primary.append(addr)
+
+    if not cleaned_primary:
+        return None, []
+
+    primary_to = cleaned_primary[0]
+    if always_cc_hr and primary_to.lower() == HR_ONBOARDING_CC_EMAIL:
+        for alt in cleaned_primary[1:]:
+            if alt.lower() != HR_ONBOARDING_CC_EMAIL:
+                primary_to = alt
+                break
+
+    primary_norm = primary_to.lower()
+    excluded_norm = {str(e).strip().lower() for e in (exclude_emails or ()) if e}
+
+    cc_pool = [addr for addr in cleaned_primary if addr.lower() != primary_norm]
+    if isinstance(cc_recipients, str):
+        cc_pool.append(cc_recipients)
+    elif cc_recipients:
+        cc_pool.extend(cc_recipients)
+    if always_cc_hr:
+        cc_pool.append(HR_ONBOARDING_CC_EMAIL)
+
+    cc_list = []
+    seen_cc = set()
+    for item in cc_pool:
+        addr = str(item or "").strip()
+        addr_norm = addr.lower()
+        if (
+            not addr
+            or addr_norm == primary_norm
+            or addr_norm in excluded_norm
+            or addr_norm in seen_cc
+        ):
+            continue
+        seen_cc.add(addr_norm)
+        cc_list.append(addr)
+
+    return primary_to, cc_list
+
 CC_RULES = {
     "shortlisted": ["consultancy","referrer"],
     "interview_pending_1": ["consultancy","interviewer_1"],

@@ -2204,6 +2204,7 @@ def aggregate_details_from_feedback(job_application):
 
 def send_offer_letter_email(candidate):
     from .sender import send_email,send_text
+    from .cc_rules import normalize_single_recipient_and_cc
     from django.template import Template, Context
     bond_section = ""
     feedback = aggregate_details_from_feedback(candidate)
@@ -2322,9 +2323,15 @@ def send_offer_letter_email(candidate):
     template = Template(html_template)
     html_rendered = template.render(Context(context))
 
+    primary_to, offer_cc = normalize_single_recipient_and_cc(
+        candidate.candidate_email,
+        always_cc_hr=True,
+    )
     send_email(
-        to=candidate.candidate_email,
+        to=primary_to or candidate.candidate_email,
         subject=f"Offer Letter - {candidate.candidate_name}",
+        cc=offer_cc,
+        use_default_cc=False,
         template=html_rendered,
         text='',
         event="offer_letter_zoho_sent",

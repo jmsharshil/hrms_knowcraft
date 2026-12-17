@@ -1177,6 +1177,52 @@ HTML_TEMPLATES = {
         </table>
     </body>
     </html>
+""",
+
+    "day0_candidate_welcome": f"""
+    <html>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+            <tr>
+                <td align="center" style="padding:30px 15px;">
+                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                        <tr>
+                            <td align="center" style="padding:40px 30px 20px 30px;background:#ffffff;">
+                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            </td>
+                        </tr>
+                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
+                        <tr>
+                            <td align="center" style="padding:28px 40px 8px 40px;">
+                                {{candidate_photo_block}}
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding:20px 40px 40px 40px;color:#333333;font-size:16px;line-height:1.7;">
+                                <p style="margin:0 0 18px 0;font-size:22px;font-weight:700;color:#1f2937;text-align:center;">Welcome Aboard!</p>
+                                <p style="margin:0 0 16px 0;">Knowcraft is pleased to announce a new addition in our team: <strong>{{candidate.candidate_name}}</strong> as a <strong>“{{designation}}”</strong>.</p>
+                                <p style="margin:0 0 16px 0;">{{experience_line}}</p>
+                                <p style="margin:24px 0 16px 0;font-size:20px;font-weight:700;color:#1f2937;text-align:center;letter-spacing:1px;">WELCOME</p>
+                                <p style="margin:0 0 16px 0;">On a personal front {{personal_line}}</p>
+                                <p style="margin:0 0 16px 0;">You can be reached at: <a href="mailto:{{work_email}}" style="color:#2563eb;text-decoration:none;">{{work_email}}</a>{{location_line}}</p>
+                                <p style="margin:0 0 24px 0;">On behalf of the Knowcraft family, let us extend a warm welcome and wish you a long and mutually rewarding relationship.</p>
+                                <br>
+                                <p style="margin:20px 0 4px 0;color:#555555;">Best Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">Human Resources Team</p>
+                                <p style="margin:4px 0 0 0;color:#555555;font-size:14px;font-weight:600;">Knowcraft Analytics Private Limited.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
 """
 }
 

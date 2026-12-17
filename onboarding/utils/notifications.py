@@ -14,6 +14,41 @@ from django.conf import settings
 FRONTEND_URL = getattr(settings,"FRONTEND_URL")
 
 
+def resolve_candidate_outbound_email(candidate: Any) -> str:
+    """
+    Outbound email routing rule:
+    - Before Date of Joining (days_until_joining > 0): always personal / candidate_email
+    - On Day 0 or after (days_until_joining <= 0): work_email only (if present)
+
+    Returns empty string when no suitable address is available.
+    """
+    personal = (getattr(candidate, "candidate_email", None) or "")
+    try:
+        form = getattr(candidate, "onboarding_form", None)
+        if form is not None:
+            personal = personal or (getattr(form, "personal_email_id", None) or "")
+    except ObjectDoesNotExist:
+        pass
+    personal = (personal or "").strip()
+
+    work = (getattr(candidate, "work_email", None) or "").strip()
+
+    joining_date = getattr(candidate, "joining_date", None)
+    if joining_date:
+        try:
+            from django.utils import timezone
+            today = timezone.now().date()
+            days_until = (joining_date - today).days
+        except Exception:
+            days_until = 1
+    else:
+        days_until = 1
+
+    if days_until <= 0:
+        return work
+    return personal
+
+
 def format_notification_text(template_str: str, **kwargs) -> str:
     """
     Safely format SMS/WhatsApp messages, gracefully resolving nested attributes
@@ -860,6 +895,19 @@ Knowcraft Analytics Private Limited""",
         "sms": "A very warm welcome to Knowcraft Analytics! We are excited to have you join our team as {candidate.job.designation.name} ({candidate.job.department.name}) remotely.",
         "log": "Welcome WFH email sent to {candidate.candidate_email}",
     },
+    "day0_candidate_welcome": {
+        "email": {
+            "subject": "Welcome Aboard! - Knowcraft Analytics",
+            "text": (
+                "Welcome Aboard!\n\n"
+                "Knowcraft is pleased to announce a new addition in our team: {candidate.candidate_name}.\n\n"
+                "On behalf of the Knowcraft family, let us extend a warm welcome and wish you a long and mutually rewarding relationship.\n\n"
+                "Best Regards,\nHuman Resources Team"
+            ),
+        },
+        "sms": "Welcome Aboard! Knowcraft is pleased to welcome you to the team. — Human Resources Team",
+        "log": "Day 0 candidate welcome email sent to {candidate.candidate_email}",
+    },
     "document_signoff": {
         "email": {
             "subject": "Action Required: Complete Onboarding Document Sign-Off",
@@ -1056,33 +1104,21 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                 except (KeyError, ValueError) as e:
                     logger.warning("Text formatting error for %s: %s", stage, e)
 
-            if stage in ['satisfaction_survey', 'd90_survey', 'd5_document_verification', 'hr_handbook', 'culture_values', 'chatbot_manual', 'kai_mascot', 'posh_policy']:
-                recipient_email = (getattr(candidate, 'work_email', None) or '').strip()
-                if not recipient_email and hasattr(candidate, 'refresh_from_db'):
-                    try:
-                        candidate.refresh_from_db(fields=['work_email'])
-                        recipient_email = (getattr(candidate, 'work_email', None) or '').strip()
-                    except Exception:
-                        pass
-                if not recipient_email:
-                    logger.warning(f"No work_email found for candidate {getattr(candidate, 'id', 'unknown')} for stage {stage}. Skipping.")
-                    return False
-            elif stage in ['welcome_wfo', 'welcome_wfh']:
+            # Unified routing: pre-DOJ → personal email; Day 0+ → work email only
+            if hasattr(candidate, 'refresh_from_db'):
                 try:
-                    onboarding_form = getattr(candidate, 'onboarding_form', None)
-                except ObjectDoesNotExist:
-                    onboarding_form = None
-                recipient_email = (
-                    getattr(candidate, 'candidate_email', None)
-                    or getattr(onboarding_form, 'personal_email_id', None)
-                    or getattr(candidate, 'work_email', None)
-                    or ''
-                ).strip()
-            else:
-                recipient_email = (getattr(candidate, 'work_email', None) or getattr(candidate, 'candidate_email', None) or '').strip()
+                    candidate.refresh_from_db(fields=['work_email', 'candidate_email', 'joining_date'])
+                except Exception:
+                    pass
+            recipient_email = resolve_candidate_outbound_email(candidate)
 
             if not recipient_email:
-                logger.warning("No email found for candidate")
+                logger.warning(
+                    "No suitable outbound email for candidate %s (stage=%s). "
+                    "Pre-DOJ needs personal email; Day 0+ needs work_email.",
+                    getattr(candidate, 'id', 'unknown'),
+                    stage,
+                )
                 success = False
             else:
                 template_context = {
@@ -1090,6 +1126,8 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     "sign_url": sign_url,
                     "schedule_link": schedule_link,
                     "feedback_link": feedback_link,
+                    "text": formatted_text,
+                    "FRONTEND_URL": FRONTEND_URL,
                     **extra_context
                 }
                 if stage in ("welcome_wfo", "welcome_wfh"):
@@ -1104,7 +1142,8 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                 is_onboarding_stage = bool(
                     has_onboarding_form and 
                     stage in [
-                        "welcome_wfo", "welcome_wfh", "hr_handbook", "culture_values",
+                        "welcome_wfo", "welcome_wfh", "day0_candidate_welcome",
+                        "hr_handbook", "culture_values",
                         "posh_policy", "chatbot_manual", "kai_mascot", "d5_document_verification",
                         "satisfaction_survey", "d90_survey",
                         "d45_call_candidate_reminder", "d90_call_candidate_reminder",
@@ -2050,7 +2089,6 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
                     'interview_pending_final': "final_round",
                     'interview_pending_management_client': "management_client_round",
                 }
-
                 if stage in round_mapping:
                     feedback_link = get_feedback_link(candidate, round_mapping[stage])
 
@@ -2171,6 +2209,139 @@ def send_welcome_email(candidate: Any, work_type: Optional[str] = None, reportin
         "hr_contact_details": hr_contact_details,
     }
     return notify_candidate(candidate=candidate, stage=stage, cc=cc, extra_context=extra_context)
+
+
+def _resolve_candidate_photograph_url(candidate: Any) -> str:
+    """Public URL for OnboardingForm.photograph when available."""
+    try:
+        try:
+            form = getattr(candidate, "onboarding_form", None)
+        except ObjectDoesNotExist:
+            form = None
+        if form is None:
+            return ""
+        photo = getattr(form, "photograph", None)
+        if not photo:
+            return ""
+        url = getattr(photo, "url", None) or ""
+        if not url:
+            return ""
+        if url.startswith("http://") or url.startswith("https://"):
+            return url
+        media_url = getattr(settings, "MEDIA_URL", "/media/") or "/media/"
+        if media_url.startswith("http"):
+            return media_url.rstrip("/") + "/" + url.lstrip("/")
+        base = (getattr(settings, "BASE_URL", None) or getattr(settings, "FRONTEND_URL", None) or "").rstrip("/")
+        if base:
+            return f"{base}{media_url if media_url.startswith('/') else '/' + media_url}{url.lstrip('/')}"
+        return url
+    except Exception as e:
+        logger.warning("Could not resolve candidate photograph URL: %s", e)
+        return ""
+
+
+def send_day0_candidate_welcome_email(candidate: Any, cc: list = None) -> bool:
+    """
+    Day 0 welcome email (new template only). Includes candidate photo when present.
+    Always CCs kall@knowcraft.in. Uses resolve_candidate_outbound_email (work email on Day 0).
+    """
+    designation = "Team Member"
+    try:
+        job = getattr(candidate, "job", None)
+        if job is not None:
+            desig_obj = getattr(job, "designation", None)
+            if desig_obj is not None:
+                designation = getattr(desig_obj, "name", None) or str(desig_obj) or designation
+            dept_obj = getattr(job, "department", None)
+            if dept_obj is not None:
+                dept_name = getattr(dept_obj, "name", None) or str(dept_obj)
+                if dept_name:
+                    designation = f"{designation} - {dept_name}"
+    except Exception:
+        pass
+    try:
+        annexures = getattr(candidate, "salary_annexures", None)
+        if annexures is not None:
+            latest = annexures.order_by("-created_at").first() if hasattr(annexures, "order_by") else None
+            if latest and getattr(latest, "designation", None):
+                designation = latest.designation
+    except Exception:
+        pass
+
+    current_employer = (getattr(candidate, "current_employer", None) or "").strip()
+    education = getattr(candidate, "education", None) or []
+    edu_bits = []
+    if isinstance(education, list):
+        for item in education[:2]:
+            if isinstance(item, dict):
+                degree = item.get("degree") or item.get("qualification") or item.get("name") or ""
+                inst = item.get("institute") or item.get("institution") or item.get("university") or ""
+                if degree and inst:
+                    edu_bits.append(f"{degree} from {inst}")
+                elif degree or inst:
+                    edu_bits.append(degree or inst)
+            elif isinstance(item, str) and item.strip():
+                edu_bits.append(item.strip())
+    experience_parts = []
+    if current_employer:
+        experience_parts.append(f"previously worked at <strong>{current_employer}</strong>")
+    if edu_bits:
+        experience_parts.append(f"holds <strong>{' and '.join(edu_bits)}</strong>")
+    experience_line = (
+        "He/She " + " and ".join(experience_parts) + "."
+        if experience_parts
+        else "We are excited to have them join the Knowcraft family."
+    )
+
+    location = (getattr(candidate, "location", None) or "").strip()
+    if location:
+        personal_line = f"they are based out of <strong>{location}</strong>."
+        location_line = f" and is based out of <strong>{location}</strong>."
+    else:
+        personal_line = "we look forward to the skills and enthusiasm they bring."
+        location_line = "."
+
+    work_email = (
+        (getattr(candidate, "work_email", None) or "").strip()
+        or (getattr(candidate, "candidate_email", None) or "").strip()
+        or "—"
+    )
+
+    photo_url = _resolve_candidate_photograph_url(candidate)
+    if photo_url:
+        candidate_photo_block = (
+            f'<img src="{photo_url}" alt="{getattr(candidate, "candidate_name", "Candidate")}" '
+            f'style="max-width:180px;width:180px;height:180px;object-fit:cover;border-radius:12px;'
+            f'border:3px solid #e2e8f0;display:block;margin:0 auto;">'
+        )
+    else:
+        candidate_photo_block = (
+            '<div style="width:180px;height:180px;border-radius:12px;border:3px solid #e2e8f0;'
+            'background:#f1f5f9;margin:0 auto;line-height:180px;text-align:center;'
+            'color:#94a3b8;font-size:14px;">Photo</div>'
+        )
+
+    extra_context = {
+        "designation": designation,
+        "experience_line": experience_line,
+        "personal_line": personal_line,
+        "location_line": location_line,
+        "work_email": work_email,
+        "candidate_photo_block": candidate_photo_block,
+        "candidate_photo_url": photo_url,
+    }
+
+    final_cc = list(cc or [])
+    kall = "kall@knowcraft.in"
+    if kall.lower() not in {c.lower() for c in final_cc if c}:
+        final_cc.append(kall)
+
+    return notify_candidate(
+        candidate=candidate,
+        stage="day0_candidate_welcome",
+        cc=final_cc,
+        extra_context=extra_context,
+    )
 
 
 def send_document_signoff_email(candidate: Any, cc: list = None) -> bool:

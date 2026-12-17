@@ -1552,6 +1552,35 @@ class BranchWiseInterviewReportView(APIView):
 
 #         return Response({"detail": "Attendees updated"})
 
+def _format_booking_start_str(booking, candidate=None):
+    """
+    Format interview start datetime in IST as DD/MM/YYYY hh:mm AM/PM,
+    consistent across scheduled, rescheduled, attendee-update, and cancel emails.
+    """
+    dt = getattr(booking, "start", None)
+    if dt is None and candidate is not None:
+        dt = getattr(candidate, "interview_scheduled_at", None)
+    if not dt:
+        return ""
+    if isinstance(dt, str):
+        from django.utils.dateparse import parse_datetime as _dj_parse_dt
+
+        parsed = _dj_parse_dt(dt)
+        if parsed is None:
+            for fmt in ("%d/%m/%Y %I:%M %p", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    parsed = datetime.strptime(dt.strip(), fmt)
+                    break
+                except ValueError:
+                    continue
+        dt = parsed
+    if not dt or not hasattr(dt, "strftime"):
+        return str(getattr(candidate, "interview_scheduled_at", "") or "")
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, IST)
+    return dt.astimezone(IST).strftime("%d/%m/%Y %I:%M %p")
+
+
 #All in one for the Booked interview api
 class ManageBookingView(APIView):
     permission_classes = [permissions.AllowAny]
@@ -1640,11 +1669,7 @@ class ManageBookingView(APIView):
             )
 
         # ================= NOTIFICATIONS =================
-        start_dt = booking.start
-        start_str = (
-            start_dt.astimezone(IST).strftime("%d/%m/%Y %I:%M %p")
-            if start_dt else None
-        )
+        start_str = _format_booking_start_str(booking, candidate)
 
         if "rescheduled" in updated_fields and "attendees_updated" in updated_fields:
             self._send_combined_notifications(booking, candidate, newly_added_attendees, start_str)
@@ -1653,7 +1678,7 @@ class ManageBookingView(APIView):
             self._send_reschedule_notifications(booking, candidate, start_str)
 
         elif "attendees_updated" in updated_fields:
-            self._send_attendee_notifications(booking, candidate, newly_added_attendees)
+            self._send_attendee_notifications(booking, candidate, newly_added_attendees, start_str=start_str)
 
         return Response({
             "detail": "Updated successfully",
@@ -1809,11 +1834,12 @@ class ManageBookingView(APIView):
                     if extra.phone:
                         send_text(extra.phone,reschedule_offline_interview_extra_text.format(candidate=candidate,start_str=start_str,extra=extra,location_str=location_str,maps_link=maps_link))
         
-    def _send_attendee_notifications(self,booking, candidate, attendees):
+    def _send_attendee_notifications(self, booking, candidate, attendees, start_str=None):
         if hasattr(candidate, 'job') and candidate.job and candidate.job.is_private:
             print(f"Skipping attendee notification for private job: {candidate.job.id}")
             return
-            
+
+        formatted_start = start_str or _format_booking_start_str(booking, candidate)
         resume_attachment = get_resume_attachment(candidate)
 
         if booking.interview_type == 'online':
@@ -1821,7 +1847,7 @@ class ManageBookingView(APIView):
                 action="attendees_updated",
                 candidate=candidate,
                 interviewer=booking.interviewer,
-                start_str=candidate.interview_scheduled_at,
+                start_str=formatted_start,
                 meeting_link=booking.meeting_link,
                 feedback_link=candidate.feedback_link,
                 resume_attachment_url=candidate.resume.url
@@ -1829,46 +1855,46 @@ class ManageBookingView(APIView):
 
             send_email(
                 subject=f"Attendees Updated - {candidate.candidate_name} ({candidate.job.mrf.designation.name})",
-                text=f"Dear {booking.interviewer.name}, your interview attendees has been updated for interview scheduled at {candidate.interview_scheduled_at}",
+                text=f"Dear {booking.interviewer.name}, your interview attendees has been updated for interview scheduled at {formatted_start}",
                 template=html_content,
                 to=booking.interviewer.email
             , event="booking_notification", email_type="internal")
             if booking.interviewer.phone:
-                send_text(booking.interviewer.phone,f"Dear {booking.interviewer.name}, your interview attendees has been updated for interview scheduled at {candidate.interview_scheduled_at}")
+                send_text(booking.interviewer.phone,f"Dear {booking.interviewer.name}, your interview attendees has been updated for interview scheduled at {formatted_start}")
             
             for extra in attendees:
                 send_email(
                     subject=f"You’ve been added to an Online Interview - {candidate.candidate_name}",
-                    text=attendees_update_online_text.format(candidate=candidate,booking=booking,extra=extra),
+                    text=attendees_update_online_text.format(candidate=candidate, booking=booking, extra=extra, start_str=formatted_start),
                     to=extra.email,
-                    template=attendees_update_online_template.format(candidate=candidate,booking=booking,extra=extra),
+                    template=attendees_update_online_template.format(candidate=candidate, booking=booking, extra=extra, start_str=formatted_start),
                     attachments=[resume_attachment] if resume_attachment else None
                 , event="booking_notification", email_type="internal")
                 if extra.phone:
-                    send_text(extra.phone,attendees_update_online_text.format(candidate=candidate,booking=booking,extra=extra))
+                    send_text(extra.phone,attendees_update_online_text.format(candidate=candidate, booking=booking, extra=extra, start_str=formatted_start))
 
         else:
             location_str = booking.location.full_address if hasattr(booking, 'location') and hasattr(booking.location, 'full_address') else str(booking.location or "")
             maps_link = booking.location.google_maps_link if hasattr(booking,"location") and hasattr(booking.location, 'google_maps_link') else None
             send_email(
                 subject=f"In-Person Interview Updated (Attendees) - {candidate.candidate_name}",
-                text=attendees_update_interviewer_text.format(booking=booking,candidate=candidate,location_str=location_str),
+                text=attendees_update_interviewer_text.format(booking=booking, candidate=candidate, location_str=location_str, start_str=formatted_start),
                 to=booking.interviewer.email,
-                template=attendees_update_interviewer_template.format(booking=booking,candidate=candidate,location_str=location_str,maps_link=maps_link)
+                template=attendees_update_interviewer_template.format(booking=booking, candidate=candidate, location_str=location_str, maps_link=maps_link, start_str=formatted_start)
             , event="booking_notification", email_type="internal")
             if booking.interviewer.phone:
-                send_text(booking.interviewer.phone,attendees_update_interviewer_text.format(booking=booking,candidate=candidate,location_str=location_str))
+                send_text(booking.interviewer.phone,attendees_update_interviewer_text.format(booking=booking, candidate=candidate, location_str=location_str, start_str=formatted_start))
             
             for extra in attendees:            
                 send_email(
                     subject=f"You’ve been added to an Interview - {candidate.candidate_name}",
-                    text=attendees_update_text.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link),
+                    text=attendees_update_text.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start),
                     to=extra.email,
-                    template=attendees_update_template.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link),
+                    template=attendees_update_template.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start),
                     attachments=[resume_attachment] if resume_attachment else None
                 , event="booking_notification", email_type="internal")
                 if extra.phone:
-                    send_text(extra.phone,attendees_update_text.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link))
+                    send_text(extra.phone,attendees_update_text.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start))
 
         if candidate.candidate_phone:
             send_text(
@@ -1876,42 +1902,43 @@ class ManageBookingView(APIView):
                 text=(
                     f"Dear {candidate.candidate_name}, the interview panel for your "
                     f"{candidate.round_name} interview has been updated. It remains "
-                    f"scheduled for {candidate.interview_scheduled_at}. Please contact "
+                    f"scheduled for {formatted_start}. Please contact "
                     "HR if you have any questions."
                 ),
             )
 
     def _send_combined_notifications(self,booking, candidate, attendees, start_str):
-        self._send_attendee_notifications(booking, candidate, attendees)
+        self._send_attendee_notifications(booking, candidate, attendees, start_str=start_str)
         self._send_reschedule_notifications(booking, candidate, start_str)
 
-    def _send_cancel_notifications(self, booking, candidate):
+    def _send_cancel_notifications(self, booking, candidate, start_str=None):
         if hasattr(candidate, 'job') and candidate.job and candidate.job.is_private:
             print(f"Skipping cancel notification for private job: {candidate.job.id}")
             return
-            
-        candidate_whatsapp_text = cancel_online_interview_text.format(candidate=candidate)
+
+        formatted_start = start_str or _format_booking_start_str(booking, candidate)
+        candidate_whatsapp_text = cancel_online_interview_text.format(candidate=candidate, start_str=formatted_start)
         if booking.interview_type == "online":
             html_content = get_interviewer_email_template(
                 action="cancelled",
                 candidate=candidate,
                 interviewer=booking.interviewer,
-                start_str=candidate.interview_scheduled_at,
+                start_str=formatted_start,
                 meeting_link="",
                 feedback_link="",
                 resume_attachment_url=""
             )
             send_email(
                 subject=f"Interview Cancelled - {candidate.candidate_name} ({candidate.job.mrf.designation.name})",
-                text=f"Dear {booking.interviewer.name}, your interview scheduled at {candidate.interview_scheduled_at} has been cancelled.",
+                text=f"Dear {booking.interviewer.name}, your interview scheduled at {formatted_start} has been cancelled.",
                 template=html_content,
                 to=booking.interviewer.email
             , event="booking_notification", email_type="internal")
 
             send_email(
                 subject=f"Interview Cancelled – {candidate.job.mrf.designation.name} at Knowcraft Analytics",
-                text=cancel_online_interview_text.format(candidate=candidate),
-                template=cancel_online_interview_template.format(candidate=candidate),
+                text=cancel_online_interview_text.format(candidate=candidate, start_str=formatted_start),
+                template=cancel_online_interview_template.format(candidate=candidate, start_str=formatted_start),
                 to=candidate.candidate_email
             , event="booking_notification", email_type="candidate")
 
@@ -1920,12 +1947,12 @@ class ManageBookingView(APIView):
                 for extra in attendees:
                     send_email(
                         subject=f"Interview Cancelled - {candidate.candidate_name}",
-                        text=cancel_online_interview_extra_text.format(candidate=candidate,extra=extra),
+                        text=cancel_online_interview_extra_text.format(candidate=candidate, extra=extra, start_str=formatted_start),
                         to=extra.email,
-                        template=cancel_online_interview_extra_template.format(candidate=candidate,extra=extra),
+                        template=cancel_online_interview_extra_template.format(candidate=candidate, extra=extra, start_str=formatted_start),
                     event="booking_notification", email_type="internal")
                     if extra.phone:
-                        send_text(extra.phone,cancel_online_interview_extra_text.format(candidate=candidate,extra=extra))
+                        send_text(extra.phone,cancel_online_interview_extra_text.format(candidate=candidate, extra=extra, start_str=formatted_start))
             
         else:
             location_str = booking.location.full_address if hasattr(booking, 'location') and hasattr(booking.location, 'full_address') else str(booking.location or "")
@@ -1933,20 +1960,21 @@ class ManageBookingView(APIView):
             candidate_whatsapp_text = cancel_offline_interview_candidate_text.format(
                 candidate=candidate,
                 location_str=location_str,
+                start_str=formatted_start,
             )
 
             send_email(
                 subject=f"In-Person Interview Cancelled - {candidate.candidate_name}",
-                text=cancel_offline_interview_text.format(candidate=candidate,booking=booking,location_str=location_str,maps_link=maps_link),
+                text=cancel_offline_interview_text.format(candidate=candidate, booking=booking, location_str=location_str, maps_link=maps_link, start_str=formatted_start),
                 to=booking.interviewer.email,
-                template=cancel_offline_interview_template.format(candidate=candidate,booking=booking,location_str=location_str,maps_link=maps_link)
+                template=cancel_offline_interview_template.format(candidate=candidate, booking=booking, location_str=location_str, maps_link=maps_link, start_str=formatted_start)
             , event="booking_notification", email_type="internal")
 
             send_email(
                 subject=f"In-Person Interview Cancelled – {candidate.job.mrf.designation.name}",
-                text=cancel_offline_interview_candidate_text.format(candidate=candidate,location_str=location_str),
+                text=cancel_offline_interview_candidate_text.format(candidate=candidate, location_str=location_str, start_str=formatted_start),
                 to=candidate.candidate_email,
-                template=cancel_offline_interview_candidate_template.format(candidate=candidate,location_str=location_str)
+                template=cancel_offline_interview_candidate_template.format(candidate=candidate, location_str=location_str, start_str=formatted_start)
             , event="booking_notification", email_type="candidate")
 
             attendees = booking.attendees.all()
@@ -1954,16 +1982,16 @@ class ManageBookingView(APIView):
                 for extra in attendees:
                     send_email(
                         subject=f"In-Person Interview Cancelled - {candidate.candidate_name}",
-                        text=cancel_offline_interview_extra_text.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link),
+                        text=cancel_offline_interview_extra_text.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start),
                         to=extra.email,
-                        template=cancel_offline_interview_extra_template.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link),
+                        template=cancel_offline_interview_extra_template.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start),
                     event="booking_notification", email_type="internal")
                     if extra.phone:
-                        send_text(extra.phone,cancel_offline_interview_extra_text.format(candidate=candidate,extra=extra,location_str=location_str,maps_link=maps_link))
+                        send_text(extra.phone,cancel_offline_interview_extra_text.format(candidate=candidate, extra=extra, location_str=location_str, maps_link=maps_link, start_str=formatted_start))
         
 
         if booking.interviewer.phone:
-            send_text(booking.interviewer.phone,f"Dear {booking.interviewer.name}, your interview scheduled at {candidate.interview_scheduled_at} has been cancelled.")
+            send_text(booking.interviewer.phone,f"Dear {booking.interviewer.name}, your interview scheduled at {formatted_start} has been cancelled.")
         
         if candidate.candidate_phone:
             send_text(to=candidate.candidate_phone,text=candidate_whatsapp_text)

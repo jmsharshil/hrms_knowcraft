@@ -309,9 +309,10 @@ def build_candidate_annexure_portal_url(token):
 def send_candidate_annexure_portal_email(annexure, portal_url, requested_by=None):
     """Email the candidate a secure link to review, approve, or reject their Salary Annexure."""
     import html as html_lib
+    from .notifications import resolve_candidate_outbound_email
 
     candidate = annexure.job_application
-    recipient = (getattr(candidate, "candidate_email", None) or "").strip()
+    recipient = resolve_candidate_outbound_email(candidate)
     if not recipient:
         logger.warning("Cannot send candidate annexure portal email: missing candidate_email for %s", candidate.pk)
         return False

@@ -92,14 +92,20 @@ def create_task(app, title, description="", due_date=None, assigned_to=None, tea
     </html>
 """
             from onboarding.utils.notifications import resolve_internal_emails
+            from onboarding.utils.cc_rules import normalize_single_recipient_and_cc
+
             internal_hrs = []
             try:
                 internal_hrs = resolve_internal_emails(app, ["hr"])
             except Exception as _hr_err:
-                logger.warning(f"Could not resolve internal HRs for task creation CC: {_hr_err}")
-            cc_hrs = [e for e in internal_hrs if e and e.lower() != email_to.lower() and e.lower() != "talent@knowcraft.in"]
-            send_email(
+                print(f"Could not resolve internal HRs for task creation CC: {_hr_err}")
+            primary_to, cc_hrs = normalize_single_recipient_and_cc(
                 email_to,
+                internal_hrs,
+                always_cc_hr=True,
+            )
+            send_email(
+                primary_to or email_to,
                 subject=subject,
                 text=body,
                 template=html_template,

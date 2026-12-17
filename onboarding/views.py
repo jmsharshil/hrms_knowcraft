@@ -464,7 +464,8 @@ class UpdatestatusAPI(APIView):
                     application.rejected_at = timezone.now()
                 application.bgv_termination_reason = bgv_termination_reason
             application.save()
-            offer_dispatch = None
+            # No auto Zoho / offer dispatch on approved_annexure.
+            # Use Offer Letter V2 APIs (draft + send_offer) after candidate approval.
             if new_status == "approved_annexure":
                 annexure = getattr(application, "salary_annexure", None)
                 auth_user = (
@@ -483,30 +484,14 @@ class UpdatestatusAPI(APIView):
                         annexure,
                         action="approved",
                         user=auth_user,
+                        remarks="Status set to approved; offer not auto-sent",
                     )
-                req_data = _request_payload(request)
-                branch_address = req_data.get("branch_address") or req_data.get("office_location")
-                joining_date = req_data.get("joining_date")
-                offer_dispatch, _, dispatch_err = _dispatch_offer_after_annexure_approval(
-                    application,
-                    annexure=annexure,
-                    branch_address=branch_address,
-                    reconfirmed_joining_date=joining_date,
-                )
-                if dispatch_err is not None:
-                    return Response(
-                        {
-                            "success": ok,
-                            "status": application.status,
-                            "annexure_approved": True,
-                            "offer_sent": False,
-                            "offer_dispatch_error": dispatch_err,
-                        }
-                    )
-            payload = {"success": ok, "status": application.status}
-            if offer_dispatch is not None:
-                payload["offer_dispatch"] = offer_dispatch
-                payload["offer_sent"] = True
+            payload = {
+                "success": ok,
+                "status": application.status,
+                "offer_sent": False,
+                "message": "Use Offer Letter V2 APIs to create and send the offer.",
+            }
             return Response(payload)
         else:
             return Response({"error": reason}, status=400)
@@ -745,24 +730,14 @@ def evaluate_documents(application):
     elif application.status == "salary_annexure_review" and getattr(docs,'joining_docs_status') == 'approved':
             docs.annexure_approved_at = timezone.now()
             docs.save()
-            ok, reason = automation_engine(application, application.status, "approved_annexure")
-            if ok:
-                annexure = getattr(application, "salary_annexure", None)
-                if annexure and annexure.status in ["draft", "sent", "rejected"]:
-                    annexure.status = "approved"
-                    annexure.save(update_fields=["status"])
-                    log_salary_annexure_history(annexure, action="approved", user=None)
-                _, _, dispatch_err = _dispatch_offer_after_annexure_approval(
-                    application, annexure=annexure
-                )
-                if dispatch_err is not None:
-                    logger.warning(
-                        "Failed to auto-dispatch offer letter after joining_docs approval for %s: %s",
-                        application.id,
-                        dispatch_err,
-                    )
-            elif reason:
-                logger.warning("Could not transition application %s to approved_annexure: %s", application.id, reason)
+            # Do not auto-approve annexure or auto-send offer from joining_docs alone.
+            # Annexure approval is: HR review (status unchanged) → candidate portal approve → status approved.
+            # Offer is sent only via Offer Letter V2 APIs.
+            logger.info(
+                "Joining docs approved for %s while in salary_annexure_review; "
+                "skipping auto annexure/offer dispatch.",
+                application.id,
+            )
     elif application.status == "salary_annexure_review" and getattr(docs,'joining_docs_status') not in  ['approved','pending']:
             docs.annexure_rejection_at = timezone.now()
             docs.save()
@@ -1790,87 +1765,84 @@ class SalaryAnnexureViewSet(ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
+        """
+        HR review step (does NOT change annexure/application status to approved).
+
+        Flow:
+          1. Annexure is created and sent to HR (status stays "sent").
+          2. HR calls this endpoint → records reviewed_by, emails candidate a
+             portal link to approve/reject. Status remains "sent".
+          3. Candidate approves via portal → status becomes "approved".
+          4. Offer is NEVER auto-sent here; use Offer Letter V2 / send_offer APIs.
+        """
         annexure = self.get_object()
         
         if annexure.status == "draft":
             return Response(
-                {"error": f"Can't approve annexure.Annexure is not sent for approval."},
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "Can't approve annexure. Annexure is not sent for approval."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        app = annexure.job_application
         if annexure.status not in ["sent", "approved"]:
             return Response(
-                {"error": f"Cannot approve annexure in '{annexure.status}' state"},
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": f"Cannot process annexure in '{annexure.status}' state"},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if annexure.status == "sent":
-            previous_reviewed_by = annexure.reviewed_by
-            annexure.status = "approved"
-            annexure.reviewed_by = request.user
-            annexure.save(update_fields=["status", "reviewed_by"])
-
-            if app.status == "approved_annexure":
-                ok, reason = True, None
-            else:
-                ok, reason = automation_engine(app, app.status, "approved_annexure")
-            if not ok:
-                annexure.status = "sent"
-                annexure.reviewed_by = previous_reviewed_by
-                annexure.save(update_fields=["status", "reviewed_by"])
-                return Response({"error": reason}, status=status.HTTP_400_BAD_REQUEST)
-
-            log_salary_annexure_history(
-                annexure,
-                action="approved",
-                user=request.user
-            )
-
-        req_data = _request_payload(request)
-        if req_data.get("create_offer") is False or req_data.get("auto_send_offer") is False:
+        # Already fully approved by candidate — do not auto-send offer
+        if annexure.status == "approved":
             return Response(
                 {
-                    "message": "Salary annexure approved and kept ready for optional offer creation",
+                    "message": (
+                        "Annexure is already approved by the candidate. "
+                        "Use Offer Letter V2 APIs to create/send the offer (no auto Zoho send)."
+                    ),
                     "annexure_id": str(annexure.id),
                     "status": annexure.status,
+                    "next_actions": ["create_offer_letter_v2", "send_offer_v2"],
                 },
                 status=status.HTTP_200_OK,
             )
 
-        branch_address = req_data.get("branch_address") or req_data.get("office_location")
-        joining_date = req_data.get("joining_date")
-        offer_result, existing_zoho_offer, dispatch_err = _dispatch_offer_after_annexure_approval(
-            app,
-            annexure=annexure,
-            branch_address=branch_address,
-            reconfirmed_joining_date=joining_date,
-        )
-        if existing_zoho_offer is not None:
-            return Response(
-                {
-                    "message": "Salary annexure approved; offer letter is already in Zoho Sign",
-                    "result": offer_result,
-                },
-                status=status.HTTP_200_OK
-            )
+        # status == "sent": HR review only — do NOT change status
+        annexure.reviewed_by = request.user
+        annexure.updated_at = timezone.now()
+        annexure.save(update_fields=["reviewed_by", "updated_at"])
 
-        if dispatch_err is not None:
+        log_salary_annexure_history(
+            annexure,
+            action="hr_reviewed",
+            user=request.user,
+            remarks="HR reviewed annexure; candidate approval email will be sent. Status unchanged.",
+        )
+
+        # Generate/refresh portal token and email candidate (personal email pre-DOJ)
+        ok, reason, portal_url, _pdf = _dispatch_annexure_to_candidate_portal(
+            annexure, acting_user=request.user
+        )
+        if not ok:
             return Response(
                 {
-                    "error": "Salary annexure was approved, but the offer letter could not be sent to Zoho Sign.",
-                    "detail": dispatch_err,
-                    "annexure_approved": True,
+                    "error": f"HR review saved, but candidate portal email failed: {reason}",
+                    "annexure_id": str(annexure.id),
+                    "status": annexure.status,
                 },
-                status=status.HTTP_502_BAD_GATEWAY
+                status=status.HTTP_502_BAD_GATEWAY,
             )
 
         return Response(
             {
-                "message": "Salary annexure approved and offer letter sent to Zoho Sign",
-                "result": offer_result,
+                "message": (
+                    "HR review recorded. Annexure status unchanged. "
+                    "Candidate has been emailed a link to approve/reject the annexure. "
+                    "Offer will not be auto-sent; use Offer Letter V2 APIs after candidate approval."
+                ),
+                "annexure_id": str(annexure.id),
+                "status": annexure.status,
+                "portal_url": portal_url,
+                "next_actions": ["await_candidate_approval"],
             },
-            status=status.HTTP_200_OK
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"])
@@ -2083,12 +2055,12 @@ class SalaryAnnexureViewSet(ModelViewSet):
             ok, reason = automation_engine(app, app.status, "salary_annexure_review")
 
         # --- Resend the updated annexure (recall any previous Zoho version first) ---
-        from .utils.zoho_sign import recall_zoho_annexure, send_salary_annexure_v2_zoho
-        # Recall previous version if it exists (to avoid duplicate documents in Zoho)
-        try:
-            recall_zoho_annexure(annexure)
-        except Exception:
-            pass  # best effort
+        # from .utils.zoho_sign import recall_zoho_annexure, send_salary_annexure_v2_zoho
+        # # Recall previous version if it exists (to avoid duplicate documents in Zoho)
+        # try:
+        #     recall_zoho_annexure(annexure)
+        # except Exception:
+        #     pass  # best effort
 
         annexure.status = "sent"
         annexure.rejection_reason = ""
@@ -2096,7 +2068,7 @@ class SalaryAnnexureViewSet(ModelViewSet):
         annexure.save(update_fields=["status", "rejection_reason", "updated_at"])
 
         if ok:
-            send_salary_annexure_v2_zoho(app, annexure)
+            # send_salary_annexure_v2_zoho(app, annexure)
             log_salary_annexure_history(
                 annexure,
                 action="sent",
@@ -7196,7 +7168,14 @@ class CandidateAnnexureDecisionAPI(APIView):
         annexure = get_object_or_404(SalaryAnnexure, candidate_portal_token=token)
         if annexure.status != "sent":
             return Response(
-                {"error": f"Annexure is currently '{annexure.status}' and awaiting HR action."},
+                {"error": f"Annexure is currently '{annexure.status}' and cannot be decided on."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Candidate may only decide after HR has reviewed (reviewed_by set; status still "sent")
+        if not getattr(annexure, "reviewed_by", None):
+            return Response(
+                {"error": "Annexure is awaiting HR review before candidate approval is allowed."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -7244,6 +7223,7 @@ class CandidateAnnexureDecisionAPI(APIView):
                 status=status.HTTP_200_OK,
             )
 
+        # Candidate approve → ONLY now change status. No auto Zoho / offer send.
         annexure.status = "approved"
         annexure.rejection_reason = ""
         annexure.save(update_fields=["status", "rejection_reason", "candidate_responded_at", "updated_at"])
@@ -7252,14 +7232,17 @@ class CandidateAnnexureDecisionAPI(APIView):
             annexure,
             action="approved",
             user=None,
-            remarks="Candidate approved via portal",
+            remarks="Candidate approved via portal (no auto offer dispatch)",
         )
         send_hr_annexure_decision_email(annexure, "approve")
         return Response(
             {
-                "message": "Salary annexure approved. HR can keep approved annexure or proceed to create Offer Letter.",
+                "message": (
+                    "Salary annexure approved. Status updated. "
+                    "Offer is NOT auto-sent — use Offer Letter V2 APIs to create and send."
+                ),
                 "status": annexure.status,
-                "next_actions": ["keep_approved_annexure", "create_offer_letter"],
+                "next_actions": ["create_offer_letter_v2", "send_offer_v2"],
             },
             status=status.HTTP_200_OK,
         )

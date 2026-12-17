@@ -161,9 +161,25 @@ def _notify_hrs_on_joining_pending(job, candidate):
         names_html = "".join([f"<li style='margin-bottom:6px;'><strong>{name}</strong></li>" for name in active_candidates])
         names_text = "\n".join([f"- {name}" for name in active_candidates])
 
-        for hr_name, hr_email in hr_recipients:
-            subject = f"Action Required: Candidate Reached Joining Pending – Update MRF for {job_title}"
-            template = f"""
+        from .sender import send_email
+        from .cc_rules import normalize_single_recipient_and_cc
+
+        hr_emails = [e for _, e in hr_recipients if e]
+        primary_hr_email, cc_list = normalize_single_recipient_and_cc(
+            hr_emails,
+            always_cc_hr=True,
+        )
+        if not primary_hr_email:
+            return
+
+        primary_hr_name = next(
+            (name for name, email in hr_recipients if (email or "").strip().lower() == primary_hr_email.lower()),
+            "HR",
+        )
+        hr_greeting = "HR Team" if len(hr_emails) > 1 else primary_hr_name
+
+        subject = f"Action Required: Candidate Reached Joining Pending – Update MRF for {job_title}"
+        template = f"""
             <html>
             <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
                 <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
@@ -179,7 +195,7 @@ def _notify_hrs_on_joining_pending(job, candidate):
                                 <tr>
                                     <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                         <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:22px;font-weight:600;">Action Required: Update MRF</h2>
-                                        <p style="margin:0 0 16px 0;">Dear <strong>{hr_name}</strong>,</p>
+                                        <p style="margin:0 0 16px 0;">Dear <strong>{hr_greeting}</strong>,</p>
                                         <p style="margin:0 0 16px 0;">
                                             Candidate <strong>{cand_name}</strong> has reached the <strong>Joining Pending</strong> stage for 
                                             position <strong>{job_title}</strong>.
@@ -218,7 +234,7 @@ def _notify_hrs_on_joining_pending(job, candidate):
             </body>
             </html>
             """
-            text = f"""Dear {hr_name},
+        text = f"""Dear {hr_greeting},
 
 Candidate {cand_name} has reached the Joining Pending stage for position {job_title}.
 
@@ -231,14 +247,16 @@ Best regards,
 Team HR
 Knowcraft Analytics Private Limited
 """
-            send_email(
-                to=hr_email,
-                subject=subject,
-                template=template,
-                text=text,
-                event="mrf_update_reminder_joining_pending",
-                email_type="internal"
-            )
+        send_email(
+            to=primary_hr_email,
+            cc=cc_list,
+            use_default_cc=False,
+            subject=subject,
+            template=template,
+            text=text,
+            event="mrf_update_reminder_joining_pending",
+            email_type="internal"
+        )
     except Exception as e:
         logger.exception(f"Error in _notify_hrs_on_joining_pending: {e}")
 

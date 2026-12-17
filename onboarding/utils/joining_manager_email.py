@@ -7,6 +7,7 @@ from django.db.utils import DatabaseError
 from django.utils.html import escape
 from django.utils import timezone
 
+from .cc_rules import normalize_single_recipient_and_cc
 from .sender import send_email
 
 logger = logging.getLogger(__name__)
@@ -228,13 +229,17 @@ def send_joining_day_manager_email(application):
         "<p>Regards,</p>"
     )
 
-    recipient_emails = list(dict.fromkeys(
-        manager["email"] for manager in resolved.values()
-    ))
+    raw_manager_emails = [manager["email"] for manager in resolved.values()]
+    primary_to, recipient_emails = normalize_single_recipient_and_cc(
+        candidate_email,
+        raw_manager_emails,
+        always_cc_hr=True,
+    )
+    resolved_to = primary_to or candidate_email
     subject = f"Joining Day Information - {candidate_name}"
     send_attempted_at = timezone.now()
     send_email(
-        to=candidate_email,
+        to=resolved_to,
         cc=recipient_emails,
         subject=subject,
         text=text,
@@ -252,7 +257,7 @@ def send_joining_day_manager_email(application):
             candidate=application,
             event="joining_day_manager_notification",
             subject=subject,
-            recipient_email=candidate_email,
+            recipient_email=resolved_to,
             sent_at__gte=send_attempted_at,
         ).order_by("-sent_at").first()
     except DatabaseError:
