@@ -1369,14 +1369,14 @@ class InterviewExcelExportView(APIView):
         with pd.ExcelWriter(output, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Interview_Details")
 
-            # Auto-fit column widths
+            # Auto-fit column widths - robust against NaNs, bools, and mixed types that can cause
+            # "float has no len()" errors in .map(len)
             worksheet = writer.sheets["Interview_Details"]
             for idx, col_name in enumerate(df.columns):
-                # Calculate max length
-                max_len = max(
-                    df[col_name].astype(str).map(len).max() or 0,
-                    len(col_name),
-                ) + 2
+                col_series = df[col_name].fillna("").astype(str)
+                max_content_len = col_series.str.len().max()
+                max_content_len = 0 if pd.isna(max_content_len) else int(max_content_len)
+                max_len = max(max_content_len, len(col_name)) + 2
                 col_letter = chr(65 + idx)  # A=65, B=66, ...
                 worksheet.column_dimensions[col_letter].width = min(max_len, 50)
 
