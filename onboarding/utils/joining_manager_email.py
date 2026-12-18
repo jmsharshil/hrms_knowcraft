@@ -217,17 +217,45 @@ def send_joining_day_manager_email(application):
         "Please feel free to reach out if you have any questions or require any assistance.\n\n"
         "Regards,"
     )
-    html = (
-        f"<p>Hi {escape(candidate_name)},</p>"
-        f"<p>Please note that you will be a part of Mr. {escape(team_manager_name)}’s team, "
-        f"and {escape(reporting_manager_name)} will be your Reporting Manager.</p>"
-        "<p>Additionally, all requests related to Attendance Regularization (AR), "
-        "Leave applications, Comp Off, Claims, and other approvals in ZingHR "
-        "will be reviewed and approved by your Reporting Manager.</p>"
-        "<p>Your designated shift timing will be 8:30 AM to 6:00 PM.</p>"
-        "<p>Please feel free to reach out if you have any questions or require any assistance.</p>"
-        "<p>Regards,</p>"
-    )
+    # Branded, table-based HTML matching the other HR email templates.
+    # Inline styles and table layout provide better Outlook compatibility.
+    html = f"""
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>{escape(subject)}</title>
+    </head>
+    <body style="margin:0;padding:0;background-color:#f3f5f7;font-family:Arial,Helvetica,sans-serif;color:#263238;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background-color:#f3f5f7;">
+            <tr><td align="center" style="padding:24px 12px;">
+                <table role="presentation" width="640" border="0" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;border-collapse:collapse;background-color:#ffffff;">
+                    <tr><td align="right" style="padding:22px 28px 12px 28px;">
+                        <img src="https://hrmsknowcraftstorage.blob.core.windows.net/media/static/Knowcraft-Analytics.png" alt="Knowcraft Analytics" width="250" style="display:block;width:250px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;">
+                    </td></tr>
+                    <tr><td style="padding:0 28px;"><div style="height:3px;line-height:3px;background-color:#0b3a4a;font-size:1px;">&nbsp;</div></td></tr>
+                    <tr><td align="center" style="padding:28px 28px 8px 28px;">
+                        <p style="margin:0;color:#123d4b;font-size:24px;line-height:32px;font-weight:bold;">Joining Day Information</p>
+                    </td></tr>
+                    <tr><td style="padding:20px 36px 34px 36px;font-size:15px;line-height:1.7;color:#30383d;">
+                        <p style="margin:0 0 16px 0;">Hi <strong>{escape(candidate_name)}</strong>,</p>
+                        <p style="margin:0 0 16px 0;">We are pleased to share a few important details about your team and reporting structure. You will be a part of <strong>Mr. {escape(team_manager_name)}’s team</strong>, and <strong>{escape(reporting_manager_name)}</strong> will be your Reporting Manager.</p>
+                        <p style="margin:0 0 16px 0;">All requests related to Attendance Regularization (AR), Leave applications, Comp Off, Claims, and other approvals in ZingHR will be reviewed and approved by your Reporting Manager.</p>
+                        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:20px 0;background-color:#f3f7f8;border-left:4px solid #0b3a4a;">
+                            <tr><td style="padding:14px 18px;color:#123d4b;font-size:15px;line-height:1.5;"><strong>Designated Shift Timing</strong><br>8:30 AM to 6:00 PM</td></tr>
+                        </table>
+                        <p style="margin:0 0 20px 0;">Please feel free to reach out if you have any questions or require any assistance.</p>
+                        <p style="margin:0 0 4px 0;color:#555555;">Regards,</p>
+                        <p style="margin:0;font-weight:bold;color:#263238;">Human Resources Team</p>
+                        <p style="margin:4px 0 0 0;color:#647078;font-size:13px;">Knowcraft Analytics Private Limited.</p>
+                    </td></tr>
+                    <tr><td style="background:#f8fafc;padding:16px 24px;text-align:center;font-size:12px;line-height:1.5;color:#64748b;border-top:1px solid #e2e8f0;">&copy; 2026 Knowcraft Analytics Private Limited &bull; Confidential</td></tr>
+                </table>
+            </td></tr>
+        </table>
+    </body>
+    </html>
+    """
 
     raw_manager_emails = [manager["email"] for manager in resolved.values()]
     primary_to, recipient_emails = normalize_single_recipient_and_cc(

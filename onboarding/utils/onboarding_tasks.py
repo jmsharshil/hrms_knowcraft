@@ -393,7 +393,7 @@ def daily_onboarding_check():
             if not already_sent:
                 logger.info(f"DOJ 0 for candidate {app.candidate_name}. Sending Day 0 candidate welcome email.")
                 try:
-                    send_day0_candidate_welcome_email(app, cc=["kall@knowcraft.in"])
+                    send_day0_candidate_welcome_email(app, cc=["k-all@knowcraft.in"])
                 except Exception as e:
                     logger.exception(f"Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
 

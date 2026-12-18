@@ -2071,67 +2071,72 @@ def notify_internal(candidate: Any, stage: str, cc: list = None) -> bool:
 
         template_base = NOTIFY_INTERNAL_HTML_TEMPLATES[stage]
 
-        for email in to_emails:
+        # Send ONE email for the event: first resolved address in stable order
+        # is the To recipient; every other resolved recipient is CC'd.
+        # This avoids sending the same message repeatedly to each person.
+        from .cc_rules import normalize_single_recipient_and_cc
 
-            feedback_link = ""
-            reciever_name = ""
+        ordered_to_emails = sorted(
+            {str(email).strip() for email in to_emails if email and str(email).strip()},
+            key=str.lower,
+        )
 
-            # =========================
-            # FEEDBACK LINK
-            # =========================
-            if stage.startswith("interview_pending"):
-                from onboarding.utils.interview_feedback_reminder import get_feedback_link
+        if not ordered_to_emails:
+            logger.warning("No valid internal email recipients for stage %s", stage)
+            return False
 
-                round_mapping = {
-                    'interview_pending_1': "hr_round",
-                    'interview_pending_2': "technical_round",
-                    'interview_pending_3': "case_study_round",
-                    'interview_pending_final': "final_round",
-                    'interview_pending_management_client': "management_client_round",
-                }
-                if stage in round_mapping:
-                    feedback_link = get_feedback_link(candidate, round_mapping[stage])
+        primary_email = ordered_to_emails[0]
+        feedback_link = ""
 
-            # =========================
-            # RECEIVER NAME (SAFE)
-            # =========================
-            reciever_name = email.split("@")[0]  # fallback
+        if stage.startswith("interview_pending"):
+            from onboarding.utils.interview_feedback_reminder import get_feedback_link
 
-            template = template_base.format(
-                candidate=candidate,
-                feedback_link=feedback_link,
-                reciever_name=reciever_name,
-                FRONTEND_URL=FRONTEND_URL
+            round_mapping = {
+                "interview_pending_1": "hr_round",
+                "interview_pending_2": "technical_round",
+                "interview_pending_3": "case_study_round",
+                "interview_pending_final": "final_round",
+                "interview_pending_management_client": "management_client_round",
+            }
+            if stage in round_mapping:
+                feedback_link = get_feedback_link(candidate, round_mapping[stage])
+
+        receiver_name = primary_email.split("@")[0]
+        template = template_base.format(
+            candidate=candidate,
+            feedback_link=feedback_link,
+            reciever_name=receiver_name,
+            FRONTEND_URL=FRONTEND_URL,
+        )
+
+        extra_cc_emails = list(ordered_to_emails[1:])
+        try:
+            extra_cc_emails.extend(resolve_internal_emails(candidate, ["hr"]))
+        except Exception as _hr_err:
+            logger.warning(
+                "Could not resolve internal HR emails for notify_internal CC: %s",
+                _hr_err,
             )
+        extra_cc_emails.extend(cc_role_emails)
+        extra_cc_emails.extend(cc or [])
 
-            onboarding_cc = [c for c in (cc or []) if c and c.lower() != "talent@knowcraft.in"]
-            seen_cc = {c.lower() for c in onboarding_cc}
-            extra_cc_emails = []
-            try:
-                extra_cc_emails.extend(resolve_internal_emails(candidate, ["hr"]))
-            except Exception as _hr_err:
-                logger.warning(f"Could not resolve internal HRs for notify_internal CC: {_hr_err}")
-            extra_cc_emails.extend(cc_role_emails)
-            for cc_e in extra_cc_emails:
-                if (
-                    cc_e
-                    and cc_e.lower() != (email or "").lower()
-                    and cc_e.lower() not in seen_cc
-                ):
-                    onboarding_cc.append(cc_e)
-                    seen_cc.add(cc_e.lower())
+        primary_email, final_cc = normalize_single_recipient_and_cc(
+            primary_email,
+            extra_cc_emails,
+            always_cc_hr=True,
+        )
 
-            send_email(
-                email,
-                subject=subject,
-                text=body,
-                template=template,
-                cc=onboarding_cc,
-                use_default_cc=False,
-                event="onboarding_stage_update",
-                email_type="internal",
-                candidate=candidate
-            )
+        send_email(
+            to=primary_email,
+            subject=subject,
+            text=body,
+            template=template,
+            cc=final_cc,
+            use_default_cc=False,
+            event="onboarding_stage_update",
+            email_type="internal",
+            candidate=candidate,
+        )
 
         # =========================
         # SMS (FIXED)
@@ -2212,29 +2217,42 @@ def send_welcome_email(candidate: Any, work_type: Optional[str] = None, reportin
 
 
 def _resolve_candidate_photograph_url(candidate: Any) -> str:
-    """Public URL for OnboardingForm.photograph when available."""
+    """
+    Resolve the candidate photograph from the joining documents
+    (JobApplicationDocument.photograph), not from the onboarding initiation form.
+    FileField.storage.url() is used so Azure Blob Storage returns its public URL.
+    """
     try:
         try:
-            form = getattr(candidate, "onboarding_form", None)
+            documents = getattr(candidate, "documents", None)
         except ObjectDoesNotExist:
-            form = None
-        if form is None:
+            documents = None
+        if documents is None:
             return ""
-        photo = getattr(form, "photograph", None)
+        photo = getattr(documents, "photograph", None)
         if not photo:
             return ""
-        url = getattr(photo, "url", None) or ""
+        # Prefer the configured storage backend URL (Azure returns an absolute URL).
+        try:
+            url = photo.url
+        except Exception:
+            url = ""
+
         if not url:
             return ""
-        if url.startswith("http://") or url.startswith("https://"):
+        if url.startswith(("http://", "https://")):
             return url
         media_url = getattr(settings, "MEDIA_URL", "/media/") or "/media/"
-        if media_url.startswith("http"):
+        if media_url.startswith(("http://", "https://")):
             return media_url.rstrip("/") + "/" + url.lstrip("/")
-        base = (getattr(settings, "BASE_URL", None) or getattr(settings, "FRONTEND_URL", None) or "").rstrip("/")
+        base = (getattr(settings, "BACKEND_URL", None) or getattr(settings, "BASE_URL", None) or "").rstrip("/")
         if base:
             return f"{base}{media_url if media_url.startswith('/') else '/' + media_url}{url.lstrip('/')}"
-        return url
+        logger.warning(
+            "Candidate photograph URL is relative; configure Azure media storage "
+            "or BACKEND_URL so the email client can access it."
+        )
+        return ""
     except Exception as e:
         logger.warning("Could not resolve candidate photograph URL: %s", e)
         return ""
@@ -2332,7 +2350,7 @@ def send_day0_candidate_welcome_email(candidate: Any, cc: list = None) -> bool:
     }
 
     final_cc = list(cc or [])
-    kall = "kall@knowcraft.in"
+    kall = "k-all@knowcraft.in"
     if kall.lower() not in {c.lower() for c in final_cc if c}:
         final_cc.append(kall)
 
