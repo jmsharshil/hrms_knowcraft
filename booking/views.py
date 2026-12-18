@@ -24,6 +24,9 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from .utils import *
 from .email_templates import *
+import pandas as pd
+from io import BytesIO
+from django.http import HttpResponse
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -1236,6 +1239,157 @@ class BranchWiseInterviewReportView(APIView):
             "online_without_branch": online_without_branch,
             "total_interviews": bookings.count()
         })
+
+
+class InterviewExcelExportView(APIView):
+    """
+    GET /api/booking/interviews/export/?start_date=2025-01-01&end_date=2025-01-31
+    Returns Excel file with detailed interview data including all interviewers/attendees.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        start_date_str = request.query_params.get("start_date")
+        end_date_str = request.query_params.get("end_date")
+
+        if not start_date_str or not end_date_str:
+            return Response(
+                {"detail": "Both start_date and end_date (in YYYY-MM-DD format) are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        start_date = parse_date(start_date_str)
+        end_date = parse_date(end_date_str)
+
+        if not start_date or not end_date:
+            return Response(
+                {"detail": "Invalid date format. Use YYYY-MM-DD."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Efficient query with related data
+        bookings = (
+            Booking.objects.filter(
+                start__date__gte=start_date,
+                start__date__lte=end_date,
+            )
+            .select_related(
+                "candidate",
+                "candidate__job",
+                "candidate__job__mrf",
+                "candidate__job__mrf__designation",
+                "interviewer",
+                "location",
+            )
+            .prefetch_related("attendees")
+            .order_by("start")
+        )
+
+        if not bookings.exists():
+            return Response(
+                {"detail": "No interviews found in the specified date range."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        data = []
+        for booking in bookings:
+            candidate = booking.candidate
+            job = getattr(candidate, "job", None)
+            mrf = getattr(job, "mrf", None) if job else None
+            designation_obj = getattr(mrf, "designation", None) if mrf else None
+            designation = getattr(designation_obj, "name", "") if designation_obj else ""
+
+            # Collect all interviewers (primary + M2M attendees)
+            interviewers = set()
+            if booking.interviewer and hasattr(booking.interviewer, "name") and booking.interviewer.name:
+                interviewers.add(booking.interviewer.name)
+            for attendee in booking.attendees.all():
+                if hasattr(attendee, "name") and attendee.name:
+                    interviewers.add(attendee.name)
+            all_interviewers_str = ", ".join(sorted(interviewers))
+
+            # Location handling
+            if booking.location and hasattr(booking.location, "full_address"):
+                location_str = booking.location.full_address
+            else:
+                location_str = "Online (MS Teams)"
+
+            round_name = getattr(candidate, "round_name", "") or "N/A"
+            interview_type_display = (
+                booking.get_interview_type_display()
+                if hasattr(booking, "get_interview_type_display")
+                else str(booking.interview_type or "online")
+            )
+
+            row = {
+                "Booking ID": str(booking.id),
+                "Interview Date": (
+                    booking.start.astimezone(IST).strftime("%Y-%m-%d")
+                    if booking.start
+                    else ""
+                ),
+                "Start Time (IST)": (
+                    booking.start.astimezone(IST).strftime("%H:%M")
+                    if booking.start
+                    else ""
+                ),
+                "End Time (IST)": (
+                    booking.end.astimezone(IST).strftime("%H:%M")
+                    if booking.end
+                    else ""
+                ),
+                "Candidate Name": getattr(
+                    candidate, "candidate_name", str(candidate)
+                ),
+                "Candidate Email": getattr(candidate, "candidate_email", ""),
+                "Candidate Phone": getattr(candidate, "candidate_phone", ""),
+                "Designation": designation,
+                "Round": round_name,
+                "Interview Type": interview_type_display,
+                "Primary Interviewer": (
+                    booking.interviewer.name if booking.interviewer else ""
+                ),
+                "All Interviewers": all_interviewers_str,
+                "Location": location_str,
+                "Meeting Link": getattr(booking, "meeting_link", "") or "",
+                "Has Transcript": bool(getattr(booking, "transcript", False)),
+                "Has Recording": bool(getattr(booking, "recording_url", False)),
+                "Created At": (
+                    booking.created_at.astimezone(IST).strftime("%Y-%m-%d %H:%M")
+                    if hasattr(booking, "created_at") and booking.created_at
+                    else ""
+                ),
+            }
+            data.append(row)
+
+        # Generate Excel using pandas + openpyxl
+        df = pd.DataFrame(data)
+
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="Interview_Details")
+
+            # Auto-fit column widths
+            worksheet = writer.sheets["Interview_Details"]
+            for idx, col_name in enumerate(df.columns):
+                # Calculate max length
+                max_len = max(
+                    df[col_name].astype(str).map(len).max() or 0,
+                    len(col_name),
+                ) + 2
+                col_letter = chr(65 + idx)  # A=65, B=66, ...
+                worksheet.column_dimensions[col_letter].width = min(max_len, 50)
+
+        output.seek(0)
+
+        filename = f"interview_details_{start_date_str}_to_{end_date_str}.xlsx"
+        response = HttpResponse(
+            output.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
 
 # #Reschedule date-time of the interview
 # class RescheduleBookingView(APIView):
