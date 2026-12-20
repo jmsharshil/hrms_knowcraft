@@ -2592,8 +2592,8 @@ class BaseAnalyticsView(APIView):
 
     def calc_onboarding_analytics(self, apps_qs, request=None):
         """Insight-led onboarding analytics; keeps the existing API contract."""
-        from .onboarding_analytics import calculate_onboarding_analytics
-        return calculate_onboarding_analytics(apps_qs, request=request)
+        from .onboarding_analytics import calc_onboarding_analytics
+        return calc_onboarding_analytics(apps_qs, request=request)
 
     def get_sections(self):
         """Override this in subclasses to return only allowed sections."""
