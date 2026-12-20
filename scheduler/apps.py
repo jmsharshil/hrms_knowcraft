@@ -192,6 +192,10 @@ class SchedulerConfig(AppConfig):
             lambda bgv_id: bgv_form_reminder_task(bgv_id)
         )
 
+        # Wasender WhatsApp session health monitor (separate app)
+        from wasender.tasks import run_wasender_health_check
+        TaskScheduler.register("wasender_health_check", lambda: run_wasender_health_check())
+
         # Audit log flush
         from auditlog.tasks import flush_logs_to_blob
         TaskScheduler.register("audit_log_flush", lambda: flush_logs_to_blob())
@@ -239,6 +243,12 @@ class SchedulerConfig(AppConfig):
                 "task_type": "audit_log_flush",
                 "interval_seconds": 300,         # 5 minutes
                 "delay_seconds": 30,             # first run after 30s
+                "max_retries": 3,
+            },
+            {
+                "task_type": "wasender_health_check",
+                "interval_seconds": int(os.getenv("WASENDER_HEALTH_CHECK_INTERVAL", "180")),
+                "delay_seconds": 20,
                 "max_retries": 3,
             },
             {

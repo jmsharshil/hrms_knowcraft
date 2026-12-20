@@ -2591,131 +2591,9 @@ class BaseAnalyticsView(APIView):
         return section8
 
     def calc_onboarding_analytics(self, apps_qs, request=None):
-        from onboarding.models import OnboardingCall, OnboardingTask, SurveyResponse
-
-        survey_qs = SurveyResponse.objects.filter(
-            job_application__in=apps_qs
-        ).select_related('job_application', 'job_application__job').order_by('-submitted_at')
-        survey_counts = dict(
-            survey_qs.values('survey_type')
-            .annotate(count=Count('id'))
-            .values_list('survey_type', 'count')
-        )
-        surveys = [
-            {
-                'id': str(survey.id),
-                'candidate_id': str(survey.job_application_id),
-                'candidate_name': survey.job_application.candidate_name or 'N/A',
-                'job_title': survey.job_application.job.job_title if survey.job_application.job else 'N/A',
-                'survey_type': survey.survey_type,
-                'survey_type_display': survey.get_survey_type_display(),
-                'respondent_name': survey.respondent_name,
-                'respondent_email': survey.respondent_email,
-                'submitted_at': survey.submitted_at,
-                'responses': survey.responses or {},
-            }
-            for survey in survey_qs
-        ]
-
-        call_qs = OnboardingCall.objects.filter(
-            job_application__in=apps_qs
-        ).select_related('job_application', 'job_application__job').order_by('-start_time', '-created_at')
-        calls = [
-            {
-                'id': str(call.id),
-                'candidate_id': str(call.job_application_id),
-                'candidate_name': call.job_application.candidate_name or 'N/A',
-                'job_title': call.job_application.job.job_title if call.job_application.job else 'N/A',
-                'call_type': call.call_type,
-                'call_type_display': call.get_call_type_display(),
-                'organizer_email': call.organizer_email,
-                'start_time': call.start_time,
-                'end_time': call.end_time,
-                'meeting_id': call.meeting_id,
-                'meeting_link': call.meeting_link,
-                'mom_notes': call.mom_notes,
-                'transcript_file_url': (
-                    request.build_absolute_uri(call.transcript_file.url)
-                    if call.transcript_file and request
-                    else call.transcript_file.url if call.transcript_file
-                    else None
-                ),
-                'created_at': call.created_at,
-            }
-            for call in call_qs
-        ]
-
-        task_qs = OnboardingTask.objects.filter(
-            task_list__job_application__in=apps_qs
-        ).select_related(
-            'task_list',
-            'task_list__job_application',
-            'task_list__job_application__job',
-            'assigned_to',
-        ).order_by('-created_at')
-        task_counts = dict(
-            task_qs.values('status')
-            .annotate(count=Count('id'))
-            .values_list('status', 'count')
-        )
-        tasks = [
-            {
-                'id': str(task.id),
-                'candidate_id': str(task.task_list.job_application_id),
-                'candidate_name': task.task_list.job_application.candidate_name or 'N/A',
-                'job_title': task.task_list.job_application.job.job_title if task.task_list.job_application.job else 'N/A',
-                'task_list_name': task.task_list.name,
-                'title': task.title,
-                'description': task.description,
-                'status': task.status,
-                'assigned_to': task.assigned_to.name if task.assigned_to else None,
-                'due_date': task.due_date,
-                'created_at': task.created_at,
-                'updated_at': task.updated_at,
-            }
-            for task in task_qs
-        ]
-
-        return {
-            'surveys': {
-                'total_responses': len(surveys),
-                'by_type': [
-                    {
-                        'survey_type': survey_type,
-                        'survey_type_display': display,
-                        'count': survey_counts.get(survey_type, 0),
-                    }
-                    for survey_type, display in SurveyResponse.SURVEY_TYPE_CHOICES
-                ],
-                'details': surveys,
-            },
-            'calls': {
-                'total_calls': len(calls),
-                'scheduled_calls': call_qs.filter(start_time__isnull=False).count(),
-                'unscheduled_calls': call_qs.filter(start_time__isnull=True).count(),
-                'by_type': [
-                    {
-                        'call_type': call_type,
-                        'call_type_display': display,
-                        'count': call_qs.filter(call_type=call_type).count(),
-                    }
-                    for call_type, display in OnboardingCall.CALL_TYPE_CHOICES
-                ],
-                'details': calls,
-            },
-            'tasks': {
-                'total_tasks': sum(task_counts.values()),
-                'by_status': [
-                    {
-                        'status': task_status,
-                        'status_display': display,
-                        'count': task_counts.get(task_status, 0),
-                    }
-                    for task_status, display in OnboardingTask.STATUS_CHOICES
-                ],
-                'details': tasks,
-            },
-        }
+        """Insight-led onboarding analytics; keeps the existing API contract."""
+        from .onboarding_analytics import calculate_onboarding_analytics
+        return calculate_onboarding_analytics(apps_qs, request=request)
 
     def get_sections(self):
         """Override this in subclasses to return only allowed sections."""
@@ -3542,6 +3420,58 @@ class DashboardExportAPIView(BaseAnalyticsView):
                 ])
             self._style_header(ws_onboarding)
             self._auto_width(ws_onboarding)
+
+            # Insight-led onboarding sheets: summary, milestone bottlenecks,
+            # priority employee actions, and end-to-end employee journey.
+            summary = onboarding_data.get("summary", {})
+            ws_insights = add_sheet("Onboarding Insights")
+            ws_insights.append(["Management Insight", "Value"])
+            for key, label in [
+                ("employees", "Employees in selected cohort"),
+                ("joined", "Employees joined"),
+                ("active", "Not yet joined"),
+                ("at_risk", "Employees with overdue milestones"),
+                ("overdue_actions", "Total overdue milestone actions"),
+                ("milestone_completion_rate", "Milestone completion rate (%)"),
+                ("milestones_with_bottlenecks", "Milestones with open work"),
+            ]:
+                ws_insights.append([label, summary.get(key, 0)])
+            ws_insights.append([])
+            ws_insights.append(["Executive Insight", "Severity", "What it means", "Recommended action"])
+            for insight in onboarding_data.get("executive_insights", []):
+                ws_insights.append([insight.get("title"), insight.get("severity"), insight.get("detail"), insight.get("action")])
+            ws_insights.append([])
+            ws_insights.append(["Top Bottleneck", "Affected", "Overdue", "Completion %", "Diagnosis", "Recommended action"])
+            for item in onboarding_data.get("bottlenecks", []):
+                ws_insights.append([item.get("milestone"), item.get("affected_employees"), item.get("overdue"), item.get("completion_rate"), item.get("diagnosis"), item.get("suggested_action")])
+            ws_insights.append([])
+            ws_insights.append(["Data quality / interpretation notes"])
+            for note in onboarding_data.get("data_quality_notes", []):
+                ws_insights.append([note])
+            self._style_header(ws_insights)
+            self._auto_width(ws_insights)
+
+            ws_milestones = add_sheet("Milestone Analysis")
+            ws_milestones.append(["Milestone", "Phase", "Eligible", "Completed", "In Progress", "Pending", "Overdue", "Upcoming", "Not Applicable", "Completion %", "Avg Days from DOJ (recorded only)"])
+            for item in onboarding_data.get("milestones", []):
+                ws_milestones.append([item.get("name"), item.get("phase"), item.get("total"), item.get("completed"), item.get("in_progress"), item.get("pending"), item.get("overdue"), item.get("upcoming"), item.get("not_applicable"), item.get("completion_rate"), item.get("avg_completion_days")])
+            self._style_header(ws_milestones)
+            self._auto_width(ws_milestones)
+
+            ws_actions = add_sheet("Priority Actions")
+            ws_actions.append(["Priority", "Candidate", "Job", "Department", "Milestone", "Status", "Due Date", "Owner", "Reason / Evidence"])
+            for item in onboarding_data.get("priority_actions", []):
+                ws_actions.append([item.get("priority"), item.get("candidate_name"), item.get("job_title"), item.get("department"), item.get("milestone"), item.get("status_label"), item.get("due_date"), item.get("owner"), item.get("reason")])
+            self._style_header(ws_actions)
+            self._auto_width(ws_actions)
+
+            ws_journey = add_sheet("Employee Journey")
+            ws_journey.append(["Candidate", "Job", "Department", "Joining Date", "Application Status", "Health", "Milestone", "Milestone Status", "Reason", "Due Date", "Owner"])
+            for employee in onboarding_data.get("employee_journeys", []):
+                for milestone in employee.get("milestones", []):
+                    ws_journey.append([employee.get("candidate_name"), employee.get("job_title"), employee.get("department"), employee.get("joining_date"), employee.get("application_status"), employee.get("health"), milestone.get("name"), milestone.get("status_label"), milestone.get("reason"), milestone.get("due_date"), milestone.get("owner")])
+            self._style_header(ws_journey)
+            self._auto_width(ws_journey)
 
         # ── Sheet 9: Overall KPIs ──
         if 'overall_summary_kpis' in requested_sections:

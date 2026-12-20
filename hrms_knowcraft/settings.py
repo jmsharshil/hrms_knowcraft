@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     'bgv',
     'auditlog',
     'scheduler',
+    'wasender',
 ]
 
 MIDDLEWARE = [
@@ -345,6 +346,12 @@ SESSION_COOKIE_SECURE = True   # Only valid if using HTTPS
 WASENDER_API_BASE = os.getenv("WASENDER_API_BASE", "https://www.wasenderapi.com")
 WASENDER_API_KEY = os.getenv("WASENDER_API_KEY")
 WASENDER_WEBHOOK_SECRET = os.getenv("WASENDER_WEBHOOK_SECRET")
+WASENDER_SESSION_ID = os.getenv("WASENDER_SESSION_ID")
+WASENDER_MONITORING_ENABLED = os.getenv("WASENDER_MONITORING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+WASENDER_ALERT_EMAILS = [e.strip() for e in os.getenv("WASENDER_ALERT_EMAILS", "").split(",") if e.strip()]
+WASENDER_PUBLIC_BASE_URL = os.getenv("WASENDER_PUBLIC_BASE_URL", "").rstrip("/") or BACKEND_URL
+WASENDER_RECONNECT_TOKEN_EXPIRY = int(os.getenv("WASENDER_RECONNECT_TOKEN_EXPIRY", "86400"))
+WASENDER_HEALTH_CHECK_INTERVAL = int(os.getenv("WASENDER_HEALTH_CHECK_INTERVAL", "180"))
 
 OPENSIGN_API_BASE_URL = os.getenv("OPENSIGN_API_BASE_URL")
 OPENSIGN_API_TOKEN = os.getenv("OPENSIGN_API_TOKEN")
