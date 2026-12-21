@@ -145,6 +145,18 @@ def _is_truthy(val):
     return str(val).strip().lower() in ("1", "true", "yes", "y", "on")
 
 
+_POST_JOINED_LOCKED_STATUSES = (
+    "joined",
+    "terminated_bgv",
+    "terminated_misconduct",
+    "terminated_other",
+)
+
+
+def _is_candidate_joined(application) -> bool:
+    return (getattr(application, "status", None) or "").strip().lower() in _POST_JOINED_LOCKED_STATUSES
+
+
 def _dispatch_annexure_to_candidate_portal(annexure, acting_user=None):
     """
     Generate/rotate secure candidate portal token, store latest Salary Annexure PDF,
@@ -1212,6 +1224,12 @@ class SendApprovalNoteAPIView(APIView):
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Expected CTC</td><td style="border:1px solid #e2e8f0;">{{ expected_ctc }}</td></tr>
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">CTC to be Offered</td><td style="border:1px solid #e2e8f0;font-weight:500;">{{ offered_ctc }}</td></tr>
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Notice Period</td><td style="border:1px solid #e2e8f0;">{{ notice_period }}</td></tr>
+                                    {% if notice_period_probation %}
+                                    <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Notice Period (On Probation)</td><td style="border:1px solid #e2e8f0;">{{ notice_period_probation }}</td></tr>
+                                    {% endif %}
+                                    {% if notice_period_confirmation %}
+                                    <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Notice Period (After Confirmation)</td><td style="border:1px solid #e2e8f0;">{{ notice_period_confirmation }}</td></tr>
+                                    {% endif %}
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Office Location</td><td style="border:1px solid #e2e8f0;">{{ office_location }}</td></tr>
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">Source</td><td style="border:1px solid #e2e8f0;">{{ source }}</td></tr>
                                     <tr><td style="font-weight:600;color:#1f2937;border:1px solid #e2e8f0;">MRF</td><td style="border:1px solid #e2e8f0;">{{ mrf }}</td></tr>
@@ -1287,6 +1305,8 @@ class SendApprovalNoteAPIView(APIView):
             "offered_ctc": data.get("offered_ctc"),
 
             "notice_period": data.get("notice_period"),
+            "notice_period_probation": (data.get("notice_period_probation") or "").strip() or "1 Month",
+            "notice_period_confirmation": (data.get("notice_period_confirmation") or "").strip() or "2 Months",
             "office_location": data.get("office_location") or candidate.job.mrf.location,
 
             "source": data.get("source") or candidate.source,
@@ -1342,6 +1362,8 @@ Current / Last Drawn CTC: {context.get('current_ctc')}
 Expected CTC: {context.get('expected_ctc')}
 CTC to be Offered: {context.get('offered_ctc')}
 Notice Period: {context.get('notice_period')}
+Notice Period (On Probation): {context.get('notice_period_probation')}
+Notice Period (After Confirmation): {context.get('notice_period_confirmation')}
 Office Location: {context.get('office_location')}
 Source: {context.get('source')}
 MRF: {context.get('mrf')}
@@ -1452,6 +1474,8 @@ Knowcraft Analytics Private Limited
             'offered_ctc': 'offered_ctc',
             'joining_date': 'joining_date',
             'notice_period': 'notice_period',
+            'notice_period_probation': 'notice_period_probation',
+            'notice_period_confirmation': 'notice_period_confirmation',
             'department': 'department',
             "remarks": "remarks",
             "hiring_type": "hiring_type",
@@ -1695,11 +1719,12 @@ class SalaryAnnexureViewSet(ModelViewSet):
         POST /api/salary-annexures/{id}/send-to-candidate/
         Option 1 in the new workflow: generates a secure tokenized portal link, stores
         latest Salary Annexure PDF, and emails the candidate to Approve or Reject.
+        Allowed until the candidate has joined (even after offer acceptance).
         """
         annexure = self.get_object()
-        if annexure.status == "approved":
+        if _is_candidate_joined(annexure.job_application):
             return Response(
-                {"error": "Approved annexure is already finalized."},
+                {"error": "Cannot resend salary annexure after the candidate has joined."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1901,16 +1926,19 @@ class SalaryAnnexureViewSet(ModelViewSet):
     @action(detail=True, methods=["post"])
     def revise(self, request, pk=None):
         annexure = self.get_object()
+        app = annexure.job_application
 
-        # ❌ Cannot revise an approved annexure
-        if annexure.status == "approved":
+        # Lock revision only once candidate has actually joined (or been terminated).
+        # Before joining, the entire salary annexure process can be revised and re-run
+        # (including after offer_accepted / approved annexure).
+        if _is_candidate_joined(app):
             return Response(
-                {"error": "Approved annexure cannot be revised"},
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "Salary annexure cannot be revised after the candidate has joined."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Allow revision from rejected or draft (or sent for re-send after change)
-        if annexure.status not in ["rejected", "draft", "sent"]:
+        # Allow revision from draft, sent, rejected, or approved (pre-joining)
+        if annexure.status not in ["rejected", "draft", "sent", "approved"]:
             return Response(
                 {"error": f"Cannot revise annexure in '{annexure.status}' state"},
                 status=status.HTTP_400_BAD_REQUEST
@@ -1920,6 +1948,7 @@ class SalaryAnnexureViewSet(ModelViewSet):
         from .utils.pdf_maker import (
             calculate_salary_annexure_from_ctc,
             reconcile_salary_annexure_instance,
+            validate_pf_mode_for_ctc,
         )
 
         component_fields = [
@@ -1970,24 +1999,43 @@ class SalaryAnnexureViewSet(ModelViewSet):
         # If CTC was revised without individual components, recompute the full breakup
         has_component_override = any(f in req_data for f in component_fields)
         target_ctc = offered_ctc if offered_ctc is not None else req_data.get("ctc_annual")
-        if target_ctc is not None and not has_component_override:
-            calc = calculate_salary_annexure_from_ctc(
-                target_ctc,
-                grade=getattr(annexure, "grade", None) or "auto",
-                designation=getattr(annexure, "designation", None),
-                department=getattr(annexure, "department", None),
-                pf_mode=getattr(annexure, "pf_mode", None),
-            )
+        effective_ctc_for_pf = target_ctc if target_ctc is not None else getattr(annexure, "ctc_annual", None)
+        try:
+            validate_pf_mode_for_ctc(effective_ctc_for_pf, pf_mode=getattr(annexure, "pf_mode", None))
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        bonus_rate_arg = req_data.get("bonus_rate")
+        custom_bonus_rate_arg = req_data.get("custom_bonus_rate")
+        bonus_rate_percent_arg = req_data.get("bonus_rate_percent")
+        has_bonus_override = any(
+            v is not None and str(v).strip() != ""
+            for v in (bonus_rate_arg, custom_bonus_rate_arg, bonus_rate_percent_arg)
+        )
+        if (target_ctc is not None or has_bonus_override) and not has_component_override:
+            try:
+                calc = calculate_salary_annexure_from_ctc(
+                    effective_ctc_for_pf,
+                    grade=getattr(annexure, "grade", None) or "auto",
+                    designation=getattr(annexure, "designation", None),
+                    department=getattr(annexure, "department", None),
+                    pf_mode=getattr(annexure, "pf_mode", None),
+                    bonus_rate=bonus_rate_arg,
+                    custom_bonus_rate=custom_bonus_rate_arg,
+                    bonus_rate_percent=bonus_rate_percent_arg,
+                )
+            except ValueError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             for k, v in calc.items():
                 if k != "ctc_monthly" and hasattr(annexure, k):
                     setattr(annexure, k, v)
         else:
             reconcile_salary_annexure_instance(annexure, save=False)
 
-        # Reset review metadata for new version
+        # Reset review metadata for new version (including re-opening approved annexures pre-joining)
         annexure.status = "draft"
         annexure.rejection_reason = None
         annexure.reviewed_by = None
+        annexure.candidate_responded_at = None
         annexure.revision_count += 1
         annexure.prepared_by = request.user
         
@@ -2488,6 +2536,11 @@ class GenerateSalaryAnnexureV2API(APIView):
 
     def post(self, request, id):
         job_application = get_object_or_404(JobApplication, id=id)
+        if _is_candidate_joined(job_application):
+            return Response(
+                {"error": "Salary annexure cannot be regenerated after the candidate has joined."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from .utils.zoho_sign import send_salary_annexure_v2_zoho
 
         annexure = getattr(job_application, "salary_annexure", None)
@@ -2502,6 +2555,7 @@ class GenerateSalaryAnnexureV2API(APIView):
             calculate_salary_annexure_from_ctc,
             get_annexure_calculation_metadata,
             reconcile_salary_annexure_instance,
+            validate_pf_mode_for_ctc,
         )
 
         recalculate = bool(request.data.get("recalculate", False))
@@ -2509,7 +2563,15 @@ class GenerateSalaryAnnexureV2API(APIView):
         explicit_dept = (request.data.get("department") or "").strip()
         explicit_grade = request.data.get("grade")
         explicit_pf_mode = request.data.get("pf_mode")
-        if offered_ctc and (not annexure or recalculate or annexure.status in ("draft", "rejected")):
+        explicit_bonus_rate = request.data.get("bonus_rate")
+        explicit_custom_bonus_rate = request.data.get("custom_bonus_rate")
+        explicit_bonus_rate_percent = request.data.get("bonus_rate_percent")
+        restarted_from_approved = False
+        if offered_ctc and (not annexure or recalculate or annexure.status in ("draft", "rejected", "sent", "approved")):
+            try:
+                validate_pf_mode_for_ctc(offered_ctc, pf_mode=explicit_pf_mode)
+            except ValueError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 job_desig = (
                     job_application.job.designation.name
@@ -2534,6 +2596,9 @@ class GenerateSalaryAnnexureV2API(APIView):
                     designation=desig,
                     department=dept,
                     pf_mode=explicit_pf_mode,
+                    bonus_rate=explicit_bonus_rate,
+                    custom_bonus_rate=explicit_custom_bonus_rate,
+                    bonus_rate_percent=explicit_bonus_rate_percent,
                 )
                 calc = calculate_salary_annexure_from_ctc(
                     offered_ctc,
@@ -2541,6 +2606,9 @@ class GenerateSalaryAnnexureV2API(APIView):
                     designation=desig if (explicit_desig or request.data.get("designation") is not None) else None,
                     department=dept or None,
                     pf_mode=explicit_pf_mode,
+                    bonus_rate=explicit_bonus_rate,
+                    custom_bonus_rate=explicit_custom_bonus_rate,
+                    bonus_rate_percent=explicit_bonus_rate_percent,
                 )
                 model_fields = {
                     "designation": desig,
@@ -2583,10 +2651,25 @@ class GenerateSalaryAnnexureV2API(APIView):
                         **model_fields,
                     )
                 else:
+                    if annexure.status == "approved":
+                        restarted_from_approved = True
+                        annexure.revision_count = (annexure.revision_count or 0) + 1
+                        annexure.reviewed_by = None
+                        annexure.candidate_responded_at = None
+                        annexure.rejection_reason = None
+                        annexure.status = "draft"
                     for k, v in model_fields.items():
                         setattr(annexure, k, v)
+                    annexure.prepared_by = request.user
                     annexure.updated_at = timezone.now()
                     annexure.save()
+                    if restarted_from_approved:
+                        log_salary_annexure_history(
+                            annexure,
+                            action="revised",
+                            user=request.user,
+                            remarks="Restarted salary annexure process before joining",
+                        )
             except Exception as e:
                 logger.warning("Could not auto-create/recalculate SalaryAnnexure: %s", e)
         elif annexure is not None:
@@ -5529,6 +5612,35 @@ def _save_onboarding_call_notes(request, application, call_type):
     return call
 
 
+def _parse_call_datetime_ist(raw_value):
+    """
+    Parse an onboarding call datetime string consistently in Asia/Kolkata (IST).
+    - Naive strings (e.g. '2026-12-21T14:30') are treated as IST regardless of OS TZ.
+    - Offset/Z strings (e.g. '2026-12-21T09:00:00Z' or '+05:30') are converted to IST.
+    Does not reject past datetimes so notes/transcripts can still be updated on past calls.
+    """
+    from zoneinfo import ZoneInfo
+    from dateutil.parser import parse
+
+    ist = ZoneInfo("Asia/Kolkata")
+    dt = parse(str(raw_value).strip())
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return dt.replace(tzinfo=ist)
+    return dt.astimezone(ist)
+
+
+def _format_call_datetime_ist(dt):
+    """Serialize a stored call datetime as ISO-8601 in IST (+05:30)."""
+    from zoneinfo import ZoneInfo
+
+    if not dt:
+        return None
+    ist = ZoneInfo("Asia/Kolkata")
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        dt = dt.replace(tzinfo=ist)
+    return dt.astimezone(ist).isoformat()
+
+
 def _serialize_onboarding_call(request, call, can_view_documents):
     if not call:
         return None
@@ -5536,8 +5648,8 @@ def _serialize_onboarding_call(request, call, can_view_documents):
         "id": str(call.id),
         "call_type": call.call_type,
         "organizer_email": call.organizer_email,
-        "start_time": call.start_time,
-        "end_time": call.end_time,
+        "start_time": _format_call_datetime_ist(call.start_time),
+        "end_time": _format_call_datetime_ist(call.end_time),
         "meeting_id": call.meeting_id,
         "meeting_link": call.meeting_link,
         "mom_notes": call.mom_notes if can_view_documents else None,
@@ -5599,12 +5711,11 @@ class ScheduleD45CallAPI(APIView):
         
         if organizer_email and start_time_str and end_time_str:
             try:
-                from dateutil.parser import parse
                 from booking.utils import create_teams_meeting, update_teams_meeting
                 from onboarding.models import OnboardingCall
 
-                start_dt = parse(start_time_str)
-                end_dt = parse(end_time_str)
+                start_dt = _parse_call_datetime_ist(start_time_str)
+                end_dt = _parse_call_datetime_ist(end_time_str)
                 candidate_email = application.work_email or application.candidate_email
                 subject = f"Day 45 Check-in Call: {application.candidate_name}"
 
@@ -5741,12 +5852,11 @@ class ScheduleD90CallAPI(APIView):
         
         if organizer_email and start_time_str and end_time_str:
             try:
-                from dateutil.parser import parse
                 from booking.utils import create_teams_meeting, update_teams_meeting
                 from onboarding.models import OnboardingCall
 
-                start_dt = parse(start_time_str)
-                end_dt = parse(end_time_str)
+                start_dt = _parse_call_datetime_ist(start_time_str)
+                end_dt = _parse_call_datetime_ist(end_time_str)
                 candidate_email = application.work_email or application.candidate_email
                 subject = f"Day 90 Final Review Call: {application.candidate_name}"
 
@@ -5943,8 +6053,8 @@ class OnboardingJourneyAPI(APIView):
                 "id": str(call.id),
                 "call_type": call.call_type,
                 "organizer_email": call.organizer_email,
-                "start_time": call.start_time,
-                "end_time": call.end_time,
+                "start_time": _format_call_datetime_ist(call.start_time),
+                "end_time": _format_call_datetime_ist(call.end_time),
                 "meeting_id": call.meeting_id,
                 "meeting_link": call.meeting_link,
                 "mom_notes": call.mom_notes if can_view_call_documents else None,
@@ -6164,7 +6274,7 @@ class OnboardingJourneyAPI(APIView):
                 "label": "Day +45 — Check-in Call Scheduled",
                 # True only when HR actually books the call (OnboardingCall record with a start_time)
                 "completed": bool(d45_call and d45_call.start_time),
-                "detail": str(d45_call.start_time) if d45_call and d45_call.start_time else None,
+                "detail": _format_call_datetime_ist(d45_call.start_time) if d45_call and d45_call.start_time else None,
                 "emails_sent": f"Candidate: {candidate_email_display}, HR (internal calendar invite)",
             },
             {
@@ -6186,7 +6296,7 @@ class OnboardingJourneyAPI(APIView):
                 "label": "Day +90 — Final Review Scheduled",
                 # True only when HR actually books the call (OnboardingCall record with a start_time)
                 "completed": bool(d90_call and d90_call.start_time),
-                "detail": str(d90_call.start_time) if d90_call and d90_call.start_time else None,
+                "detail": _format_call_datetime_ist(d90_call.start_time) if d90_call and d90_call.start_time else None,
                 "emails_sent": f"Candidate: {candidate_email_display}, HR (internal calendar invite)",
             },
             {
@@ -6994,6 +7104,7 @@ class CalculateAnnexureFromCTCApi(APIView):
             calculate_salary_annexure_from_ctc,
             get_annexure_calculation_metadata,
             get_default_annexure_notes,
+            validate_pf_mode_for_ctc,
         )
 
         offered_ctc = request.data.get("offered_ctc") or request.data.get("ctc_annual")
@@ -7017,24 +7128,40 @@ class CalculateAnnexureFromCTCApi(APIView):
         pf_mode = request.data.get("pf_mode")
         include_pf = request.data.get("include_pf", True)
         include_pt = request.data.get("include_pt", True)
+        bonus_rate = request.data.get("bonus_rate")
+        custom_bonus_rate = request.data.get("custom_bonus_rate")
+        bonus_rate_percent = request.data.get("bonus_rate_percent")
 
-        meta = get_annexure_calculation_metadata(
-            ctc_val,
-            grade=raw_grade or "auto",
-            designation=designation,
-            department=department,
-            pf_mode=pf_mode,
-            include_pf=bool(include_pf),
-        )
-        breakdown = calculate_salary_annexure_from_ctc(
-            ctc_val,
-            grade=meta["grade"],
-            designation=designation,
-            department=department,
-            pf_mode=meta["pf_mode"],
-            include_pf=bool(include_pf),
-            include_pt=bool(include_pt),
-        )
+        try:
+            validate_pf_mode_for_ctc(ctc_val, pf_mode=pf_mode, include_pf=bool(include_pf))
+            meta = get_annexure_calculation_metadata(
+                ctc_val,
+                grade=raw_grade or "auto",
+                designation=designation,
+                department=department,
+                pf_mode=pf_mode,
+                include_pf=bool(include_pf),
+                bonus_rate=bonus_rate,
+                custom_bonus_rate=custom_bonus_rate,
+                bonus_rate_percent=bonus_rate_percent,
+            )
+            breakdown = calculate_salary_annexure_from_ctc(
+                ctc_val,
+                grade=meta["grade"],
+                designation=designation,
+                department=department,
+                pf_mode=meta["pf_mode"],
+                include_pf=bool(include_pf),
+                include_pt=bool(include_pt),
+                bonus_rate=bonus_rate,
+                custom_bonus_rate=custom_bonus_rate,
+                bonus_rate_percent=bonus_rate_percent,
+            )
+        except ValueError as exc:
+            return Response(
+                {"error": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Add a few human-readable labels for the frontend form
         readable = {
@@ -7059,11 +7186,16 @@ class CalculateAnnexureFromCTCApi(APIView):
                 "variant": meta["variant"],
                 "probation_period": meta["probation_period"],
                 "bonus_rate": meta["bonus_rate"],
+                "bonus_rate_percent": meta["bonus_rate_percent"],
+                "applied_bonus_rate": meta["applied_bonus_rate"],
+                "applied_bonus_percent": meta["applied_bonus_percent"],
+                "is_custom_bonus_rate": meta["is_custom_bonus_rate"],
+                "bonus_rate_options": meta["bonus_rate_options"],
                 "pf_mode": meta["pf_mode"],
                 "breakdown": breakdown,
                 "readable": readable,
                 "default_notes": get_default_annexure_notes(),
-                "message": "Annexure calculated from CTC, designation, and department using Structure.xlsx & department rules",
+                "message": "Annexure calculated from CTC, designation, and department using Structure_18.12.2026.xlsx & department rules",
             },
             status=status.HTTP_200_OK,
         )

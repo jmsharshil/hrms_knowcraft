@@ -761,8 +761,11 @@ def build_offer_letter_v2_prefill(
     probation_words = overrides.get("probation_words") or (
         "6 (six) months" if ("6" in str(probation_period) or is_us) else "3 (three) months"
     )
-    notice_probation = overrides.get("notice_period_probation") or "1 Month"
-    notice_confirmation = overrides.get("notice_period_confirmation") or "2 Months"
+    from .pdf_maker import resolve_notice_periods
+    notice_probation, notice_confirmation = resolve_notice_periods(
+        candidate=candidate,
+        overrides=overrides,
+    )
     reporting_time = overrides.get("reporting_time") or "10:30 AM"
 
     comp = compute_offer_compensation(effective_annexure)

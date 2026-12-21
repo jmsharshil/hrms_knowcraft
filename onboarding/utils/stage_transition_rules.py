@@ -37,12 +37,12 @@ ALLOWED_TRANSITIONS = {
     # If rejected → back to salary_annexure_preparation
     "approved_annexure": ["offer_pending","offer_sent","salary_annexure_prep","salary_annexure_review", "backed_out"],
     "offer_pending": ["offer_sent","approved_annexure","salary_annexure_prep","salary_annexure_review", "backed_out"],
-    "offer_sent": ["offer_accepted", "offer_rejected", "offer_pending", "backed_out"],
-    # AFTER OFFER ACCEPTANCE
-    "offer_accepted": ["joining_pending", "backed_out"],
+    "offer_sent": ["offer_accepted", "offer_rejected", "offer_pending", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
+    # AFTER OFFER ACCEPTANCE (allow full salary annexure revision until candidate joins)
+    "offer_accepted": ["joining_pending", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
     # JOINING
-    "joining_pending": ["joined","rejected","joining_poned", "backed_out"],
-    "joining_poned":["joined","joining_pending","rejected", "backed_out"],
+    "joining_pending": ["joined", "rejected", "joining_poned", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
+    "joining_poned": ["joined", "joining_pending", "rejected", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
     # TERMINAL
     "duplicate_rejected": ["shortlisted"],
     "interview_rejected_1": ["interview_next_2","selected"],

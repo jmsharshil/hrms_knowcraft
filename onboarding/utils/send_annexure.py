@@ -1,11 +1,56 @@
 import logging
 from datetime import datetime
 from django.conf import settings
-from .sender import send_email,send_text
+from django.core.exceptions import ObjectDoesNotExist
+from .sender import send_email, send_text, send_document
 from accounts.models import User
 from .templates import NOTIFY_INTERNAL_HTML_TEMPLATES
 
 logger = logging.getLogger(__name__)
+
+
+def _get_candidate_documents(candidate):
+    """Safely fetch candidate.documents (OneToOneField) without raising DoesNotExist."""
+    try:
+        return getattr(candidate, "documents", None)
+    except ObjectDoesNotExist:
+        return None
+
+
+def _resolve_annexure_document_url(candidate, annexure):
+    """
+    Ensure the Salary Annexure PDF exists on candidate.documents and return (url, filename).
+    Returns (None, None) if unavailable.
+    """
+    docs = _get_candidate_documents(candidate)
+    if not docs or not getattr(docs, "salary_annexure", None):
+        try:
+            from .zoho_sign import send_salary_annexure_v2_zoho
+            send_salary_annexure_v2_zoho(candidate, annexure)
+            if hasattr(candidate, "refresh_from_db"):
+                candidate.refresh_from_db()
+            docs = _get_candidate_documents(candidate)
+        except Exception as exc:
+            logger.warning("Could not auto-generate salary annexure PDF for WhatsApp: %s", exc)
+    if not docs or not getattr(docs, "salary_annexure", None):
+        return None, None
+    sa_field = docs.salary_annexure
+    try:
+        url = sa_field.url or ""
+    except Exception:
+        return None, None
+    if not url:
+        return None, None
+    if not url.startswith(("http://", "https://")):
+        base = (getattr(settings, "BACKEND_URL", None) or "").rstrip("/")
+        if base:
+            url = f"{base}/{url.lstrip('/')}"
+        else:
+            return None, None
+    raw_name = (getattr(sa_field, "name", None) or "").split("/")[-1].strip()
+    safe_cand = (getattr(candidate, "candidate_name", None) or "Candidate").strip().replace(" ", "_")
+    filename = raw_name or f"{safe_cand}_Salary_Annexure.pdf"
+    return url, filename
 
 
 def format_annexure_date(date_value):
@@ -304,18 +349,20 @@ Recruitment Team
 Knowcraft Analytics Private Limited
             """
         annexure_attachment = None
-        docs = getattr(candidate, "documents", None)
+        docs = _get_candidate_documents(candidate)
         if not docs or not getattr(docs, "salary_annexure", None):
             try:
                 from .zoho_sign import send_salary_annexure_v2_zoho
                 send_salary_annexure_v2_zoho(candidate, annexure)
-                candidate.refresh_from_db()
-                docs = getattr(candidate, "documents", None)
+                if hasattr(candidate, "refresh_from_db"):
+                    candidate.refresh_from_db()
+                docs = _get_candidate_documents(candidate)
             except Exception as exc:
                 logger.warning("Could not auto-generate salary annexure PDF before email: %s", exc)
         if docs:
             from .annexure_attachment import get_annexure_attachment
             annexure_attachment = get_annexure_attachment(docs)
+        annexure_doc_url, annexure_doc_filename = _resolve_annexure_document_url(candidate, annexure)
 
         for approver in approvers:
             personalized_html = build_html_content(approver)
@@ -332,6 +379,15 @@ Knowcraft Analytics Private Limited
                 )
             if approver.phone:
                 send_text(to=approver.phone, text=build_whatsapp_text(approver), candidate=candidate, event="salary_annexure_approval")
+                if annexure_doc_url:
+                    send_document(
+                        to=approver.phone,
+                        file_url=annexure_doc_url,
+                        filename=annexure_doc_filename,
+                        text=f"Salary Annexure - {candidate.candidate_name}",
+                        candidate=candidate,
+                        event="salary_annexure_approval",
+                    )
     else:
         print(f"Skipping Salary Annexure notification for private job: {candidate.job.id}")
 
@@ -410,7 +466,7 @@ def send_candidate_annexure_portal_email(annexure, portal_url, requested_by=None
         f"{portal_url}\n\nRegards,\nKnowcraft Analytics HR"
     )
     annexure_attachment = None
-    docs = getattr(candidate, "documents", None)
+    docs = _get_candidate_documents(candidate)
     if docs:
         from .annexure_attachment import get_annexure_attachment
         annexure_attachment = get_annexure_attachment(docs)
@@ -425,6 +481,39 @@ def send_candidate_annexure_portal_email(annexure, portal_url, requested_by=None
         email_type="candidate",
         candidate=candidate,
     )
+
+    candidate_phone = (getattr(candidate, "candidate_phone", None) or "").strip()
+    is_private = bool(getattr(getattr(candidate, "job", None), "is_private", False))
+    if candidate_phone and not is_private:
+        role_display = f"{getattr(annexure, 'designation', 'Associate')}"
+        dept_raw = (getattr(annexure, "department", None) or "").strip()
+        if dept_raw:
+            role_display = f"{role_display} ({dept_raw})"
+        whatsapp_text = (
+            f"Dear {getattr(candidate, 'candidate_name', 'Candidate')},\n\n"
+            f"Your *Salary Annexure (v{version})* for the role of *{role_display}* is ready for your review.\n\n"
+            f"Annual CTC: Rs. {int(round(float(annexure.ctc_annual or 0))):,}\n"
+            f"Gross Monthly: Rs. {int(round(float(annexure.gross_monthly or 0))):,}\n"
+            f"Net Monthly: Rs. {int(round(float(annexure.net_monthly or 0))):,}\n\n"
+            f"Please review and approve / reject using this link:\n{portal_url}\n\n"
+            f"Regards,\nTeam HR – Knowcraft Analytics"
+        )
+        send_text(
+            to=candidate_phone,
+            text=whatsapp_text,
+            candidate=candidate,
+            event="candidate_annexure_portal",
+        )
+        annexure_doc_url, annexure_doc_filename = _resolve_annexure_document_url(candidate, annexure)
+        if annexure_doc_url:
+            send_document(
+                to=candidate_phone,
+                file_url=annexure_doc_url,
+                filename=annexure_doc_filename,
+                text=f"Salary Annexure (v{version}) - {getattr(candidate, 'candidate_name', 'Candidate')}",
+                candidate=candidate,
+                event="candidate_annexure_portal",
+            )
     return True
 
 

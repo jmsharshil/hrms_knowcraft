@@ -99,6 +99,81 @@ def resolve_grade_from_ctc(ctc_annual):
     return "E"
 
 
+# Structure_18.12.2026.xlsx bonus presets (H19:H23)
+BONUS_RATE_PRESETS = (8, 12, 15, 20, 25)
+
+MIN_MONTHLY_CTC_FOR_NO_PF = Decimal("25000")
+MIN_ANNUAL_CTC_FOR_NO_PF = MIN_MONTHLY_CTC_FOR_NO_PF * Decimal("12")  # 300,000
+
+
+def _to_bonus_ratio(raw_value, *, is_percent=False):
+    """
+    Parse a bonus rate input into a Decimal ratio (e.g. 0.08 for 8%, 0.105 for 10.5%).
+    - If is_percent=True or string ends with '%': always divide by 100.
+    - Else if numeric value > 1: treat as percentage and divide by 100.
+    - Else (0 <= value <= 1): treat as ratio directly (e.g. 0.085 -> 8.5%).
+    Raises ValueError on invalid/negative/>100% inputs.
+    """
+    s = str(raw_value).strip()
+    if not s:
+        return None
+    has_pct_sign = s.endswith("%")
+    if has_pct_sign:
+        s = s[:-1].strip()
+    try:
+        dec = Decimal(s)
+    except Exception as exc:
+        raise ValueError(f"Invalid bonus rate '{raw_value}'. Expected a number or percentage.") from exc
+    if dec.is_nan() or dec.is_infinite():
+        raise ValueError(f"Invalid bonus rate '{raw_value}'.")
+    if is_percent or has_pct_sign or dec > Decimal("1"):
+        if dec < Decimal("0") or dec > Decimal("100"):
+            raise ValueError("Bonus rate percentage must be between 0 and 100.")
+        return dec / Decimal("100")
+    if dec < Decimal("0"):
+        raise ValueError("Bonus rate must be between 0 and 100%.")
+    return dec
+
+
+def resolve_effective_bonus_rate(
+    designation=None,
+    custom_bonus_rate=None,
+    bonus_rate=None,
+    bonus_rate_percent=None,
+):
+    """
+    Resolve effective variable bonus ratio:
+    - Uses explicit override when any of bonus_rate_percent / custom_bonus_rate / bonus_rate is provided.
+    - Otherwise falls back to resolve_designation_bonus_rate(designation).
+    Returns (ratio_decimal, is_custom).
+    """
+    if bonus_rate_percent is not None and str(bonus_rate_percent).strip() != "":
+        ratio = _to_bonus_ratio(bonus_rate_percent, is_percent=True)
+        if ratio is not None:
+            return ratio, True
+    for candidate in (custom_bonus_rate, bonus_rate):
+        if candidate is not None and str(candidate).strip() != "":
+            ratio = _to_bonus_ratio(candidate, is_percent=False)
+            if ratio is not None:
+                return ratio, True
+    return Decimal(str(resolve_designation_bonus_rate(designation))), False
+
+
+def get_bonus_rate_options():
+    """Return Structure_18.12.2026.xlsx bonus presets (On Gross % -> On CTC %)."""
+    options = []
+    for pct in BONUS_RATE_PRESETS:
+        ratio = Decimal(str(pct)) / Decimal("100")
+        on_ctc = (Decimal("1") - Decimal("1") / (Decimal("1") + ratio)) * Decimal("100")
+        options.append({
+            "label": f"{pct}%",
+            "on_gross_percent": float(pct),
+            "on_gross_ratio": float(ratio),
+            "on_ctc_percent": float(on_ctc.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
+        })
+    return options
+
+
 def resolve_designation_bonus_rate(designation=None):
     """Return variable bonus ratio for a designation per Structure.xlsx (defaults to 0.08)."""
     key = " ".join(str(designation or "").strip().lower().split())
@@ -106,17 +181,37 @@ def resolve_designation_bonus_rate(designation=None):
 
 
 def normalize_pf_mode(pf_mode=None, include_pf=True):
-    """Normalize PF calculation mode ('pf_1800', 'pf_25k', 'full_pf', 'no_pf')."""
+    """Normalize PF calculation mode ('pf_25k', 'full_pf', 'no_pf')."""
     if not include_pf:
         return "no_pf"
     raw = str(pf_mode or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if raw in ("no_pf", "none", "off", "0", "false"):
+    if raw in ("no_pf", "na", "n/a", "not_applicable", "none", "off", "0", "false"):
         return "no_pf"
     if raw in ("full_pf", "full", "standard"):
         return "full_pf"
     if raw in ("pf_25k", "pf", "structure", "3000"):
         return "pf_25k"
     return "pf_25k"
+
+
+def validate_pf_mode_for_ctc(ctc_annual, pf_mode=None, include_pf=True):
+    """
+    Validate PF mode against Structure_18.12.2026.xlsx rules.
+    Blocks selecting 'No PF' / 'NA' when monthly CTC is below ₹25,000
+    (annual CTC below ₹3,00,000).
+    """
+    resolved = normalize_pf_mode(pf_mode=pf_mode, include_pf=include_pf)
+    if resolved == "no_pf" and ctc_annual is not None:
+        try:
+            ctc_dec = Decimal(str(ctc_annual))
+        except Exception:
+            return resolved
+        if ctc_dec > Decimal("0") and ctc_dec < MIN_ANNUAL_CTC_FOR_NO_PF:
+            raise ValueError(
+                "Cannot select 'No PF' (NA) when monthly CTC is less than ₹25,000 "
+                "(annual CTC below ₹3,00,000). PF is mandatory as per Structure rules."
+            )
+    return resolved
 
 
 def resolve_department_annexure_profile(department="", team="", designation=""):
@@ -148,6 +243,9 @@ def get_annexure_calculation_metadata(
     pf_mode=None,
     include_pf=True,
     team="",
+    bonus_rate=None,
+    custom_bonus_rate=None,
+    bonus_rate_percent=None,
 ):
     """Return effective Grade, Bonus Rate, PF mode, and Department profile for CTC calculation."""
     raw_grade = str(grade or "").strip()
@@ -156,9 +254,24 @@ def get_annexure_calculation_metadata(
     else:
         effective_grade = raw_grade.upper() if raw_grade.upper() in GRADE_FBP_CAPS else resolve_grade_from_ctc(ctc_annual)
     profile = resolve_department_annexure_profile(department=department, team=team, designation=designation)
+    effective_bonus_dec, is_custom_bonus = resolve_effective_bonus_rate(
+        designation=designation,
+        custom_bonus_rate=custom_bonus_rate,
+        bonus_rate=bonus_rate,
+        bonus_rate_percent=bonus_rate_percent,
+    )
+    applied_bonus_dec = (
+        Decimal("1") - Decimal("1") / (Decimal("1") + effective_bonus_dec)
+    )
+    profile["bonus_rate"] = float(effective_bonus_dec)
     return {
         "grade": effective_grade,
         "pf_mode": normalize_pf_mode(pf_mode=pf_mode, include_pf=include_pf),
+        "bonus_rate_percent": float((effective_bonus_dec * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "applied_bonus_rate": float(applied_bonus_dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
+        "applied_bonus_percent": float((applied_bonus_dec * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
+        "is_custom_bonus_rate": is_custom_bonus,
+        "bonus_rate_options": get_bonus_rate_options(),
         **profile,
     }
 
@@ -656,6 +769,8 @@ def generate_approval_note_pdf(note):
     expected_ctc = clean_val(p.get("expected_ctc"))
     offered_ctc  = clean_val(p.get("offered_ctc"))
     notice       = clean_val(p.get("notice_period"))
+    notice_prob  = clean_val(p.get("notice_period_probation"))
+    notice_conf  = clean_val(p.get("notice_period_confirmation"))
     location     = clean_val(p.get("office_location"))
     source       = clean_val(p.get("source"))
     mrf          = clean_val(p.get("mrf"))
@@ -802,6 +917,8 @@ def generate_approval_note_pdf(note):
     {info_row("Expected CTC", expected_ctc)}
     {info_row("CTC to be Offered", f"<strong>{offered_ctc}</strong>", alt=True)}
     {info_row("Notice Period", notice)}
+    {info_row("Notice Period (On Probation)", notice_prob, alt=True)}
+    {info_row("Notice Period (After Confirmation)", notice_conf)}
     {info_row("Office Location", location, alt=True)}
     {info_row("Source", source)}
     {info_row("MRF", mrf, alt=True)}
@@ -1273,8 +1390,8 @@ def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
     Other components use grade-based lookup values.
     """
 
-    basic_val = Decimal(str(basic_da or 0))
-    rem = Decimal(str(basic_val if fbp_m is None else (fbp_m or 0)))
+    basic_val = max(Decimal("0"), Decimal(str(basic_da or 0)))
+    rem = max(Decimal("0"), Decimal(str(basic_val if fbp_m is None else (fbp_m or 0))))
 
     # Resolve grade using existing configuration.
     grade_key = str(grade or "D").strip().upper()
@@ -1287,55 +1404,51 @@ def allocate_fbp_components(basic_da, fbp_m=None, grade=None):
         GRADE_FBP_CAPS["D"]
     )
 
-    # D28: HRA
-    hra_m = _excel_round(
+    # D28: HRA (clamped >= 0 and <= rem)
+    hra_m = max(0, _excel_round(
         min(
             basic_val * Decimal(str(config["hra_of_basic"])),
             rem
         )
-    )
+    ))
+    left = max(Decimal("0"), rem - Decimal(hra_m))
 
-    # -------------------------------------------------
-    # D29: Children Education
-    child_edu_m = _excel_round(config["child_edu_cap"])
+    # D29: Children Education (clamped to remaining FBP pool)
+    child_edu_m = max(0, _excel_round(min(Decimal(str(config["child_edu_cap"])), left)))
+    left = max(Decimal("0"), left - Decimal(child_edu_m))
 
-    # D30: Internet
-    tel_m = _excel_round(config["internet_cap"])
+    # D30: Internet (clamped to remaining FBP pool)
+    tel_m = max(0, _excel_round(min(Decimal(str(config["internet_cap"])), left)))
+    left = max(Decimal("0"), left - Decimal(tel_m))
 
-    # D32: Meals
-    meal_m = _excel_round(config["meal_cap"])
+    # D32: Meals (clamped to remaining FBP pool)
+    meal_m = max(0, _excel_round(min(Decimal(str(config["meal_cap"])), left)))
+    left = max(Decimal("0"), left - Decimal(meal_m))
 
-    # D31: LTA
-    # N31 = 15000 in Structure.xlsx
-    lta_remaining = (
+    # D33: Conveyance (clamped to remaining FBP pool)
+    conveyance_m = max(0, _excel_round(min(Decimal(str(config["conveyance_cap"])), left)))
+    left = max(Decimal("0"), left - Decimal(conveyance_m))
+
+    # D31: LTA — Structure_18.12.2026.xlsx:
+    # ROUND(MIN(XLOOKUP*D6, N31=15000, D7 - SUM(D28:D30, D32:D33)), 0)
+    lta_m = max(0, _excel_round(
+        min(
+            basic_val * Decimal(str(config["lta_of_basic"])),
+            Decimal("15000"),
+            left
+        )
+    ))
+
+    # D34: Self-Education / Special Allowance (non-negative residual)
+    special_m = max(0, _excel_round(
         rem
         - Decimal(hra_m)
         - Decimal(child_edu_m)
         - Decimal(tel_m)
+        - Decimal(lta_m)
         - Decimal(meal_m)
-    )
-
-    lta_m = _excel_round(
-        min(
-            basic_val * Decimal(str(config["lta_of_basic"])),
-            Decimal("15000"),
-            lta_remaining
-        )
-    )
-
-    # D33: Conveyance
-    conveyance_m = _excel_round(config["conveyance_cap"])
-
-    # D34: Special Allowance
-    special_m = _excel_round(
-            Decimal(rem)
-            - Decimal(hra_m)
-            - Decimal(child_edu_m)
-            - Decimal(tel_m)
-            - Decimal(lta_m)
-            - Decimal(meal_m)
-            - Decimal(conveyance_m)
-        )
+        - Decimal(conveyance_m)
+    ))
 
     # D35: Total FBP
     basket_m = _excel_round(
@@ -1379,6 +1492,9 @@ def calculate_salary_annexure_from_ctc(
     include_pf=True,
     include_pt=True,
     pf_mode=None,
+    bonus_rate=None,
+    custom_bonus_rate=None,
+    bonus_rate_percent=None,
 ):
     """
     Structure.xlsx based salary calculation.
@@ -1413,13 +1529,17 @@ def calculate_salary_annexure_from_ctc(
     ctc_m = ctc_a_in / Decimal("12")
 
     # 3. Variable Pay: Excel D18 = ROUND(I5 * I12, 0)
-    bonus_rate = Decimal(
-        str(resolve_designation_bonus_rate(designation))
+    # Supports custom bonus rate override (Excel presets or arbitrary decimal %).
+    bonus_rate_dec, _is_custom_bonus = resolve_effective_bonus_rate(
+        designation=designation,
+        custom_bonus_rate=custom_bonus_rate,
+        bonus_rate=bonus_rate,
+        bonus_rate_percent=bonus_rate_percent,
     )
 
     applied_bonus = (
         Decimal("1")
-        - Decimal("1") / (Decimal("1") + bonus_rate)
+        - Decimal("1") / (Decimal("1") + bonus_rate_dec)
     )
 
     emp_var_m = _excel_round(ctc_m * applied_bonus)
@@ -1476,58 +1596,73 @@ def calculate_salary_annexure_from_ctc(
             Decimal(basic_m) * Decimal("0.0325")
         )
 
-    # 10. PF: Excel D11
+    # 10. PF: Structure_18.12.2026.xlsx D11
+    # =ROUND(IF(I6="Full PF",D6*12%,
+    #           IF(I6="PF",MIN(25000,D8-D28-D33)*12%,
+    #              IF(I6="NA",IF(D8-D28-D33>25000,0,(D8-D28-D33)*12%),0))),0)
     resolved_pf_mode = normalize_pf_mode(pf_mode=pf_mode, include_pf=include_pf)
-    if resolved_pf_mode == "no_pf":
-        emp_pf_m = 0
-    elif resolved_pf_mode == "full_pf":
+    if resolved_pf_mode == "full_pf":
         emp_pf_m = _excel_round(
             Decimal(str(basic_m)) * Decimal("0.12")
         )
-
-    else:
+    elif resolved_pf_mode in ("pf_25k", "no_pf"):
         emp_pf_m = 0
-
+        seen_pf = set()
         for _ in range(100):
-
             fbp_guess = _excel_round(
                 fixed_c_m
                 - Decimal(basic_m)
                 - Decimal(emp_pf_m)
                 - Decimal(emp_esic_m)
             )
-
+            fbp_guess_clamped = max(0, fbp_guess)
             guess_fbp = allocate_fbp_components(
                 basic_m,
-                fbp_guess,
+                fbp_guess_clamped,
                 grade=grade
             )
+            # If basic floor exceeds fixed pay, use available gross so PF wage stays accurate.
+            effective_basic_guess = (
+                basic_m if fbp_guess >= 0 else max(0, _excel_round(fixed_c_m - Decimal(emp_pf_m) - Decimal(emp_esic_m)))
+            )
+            gross_guess = effective_basic_guess + fbp_guess_clamped
 
-            gross_guess = basic_m + fbp_guess
-
-            pf_wage = min(
-                Decimal("25000"),
+            pf_wage = max(
+                Decimal("0"),
                 Decimal(gross_guess)
                 - Decimal(guess_fbp["hra"])
                 - Decimal(guess_fbp["conveyance_allowance"])
             )
 
-            next_pf = _excel_round(
-                pf_wage * Decimal("0.12")
-            )
+            if resolved_pf_mode == "pf_25k":
+                next_pf = _excel_round(min(Decimal("25000"), pf_wage) * Decimal("0.12"))
+            else:
+                # I6 = "NA": mandatory PF applies whenever D8 - D28 - D33 <= 25,000
+                next_pf = 0 if pf_wage > Decimal("25000") else _excel_round(pf_wage * Decimal("0.12"))
 
-            if next_pf == emp_pf_m:
+            if next_pf == emp_pf_m or next_pf in seen_pf:
+                emp_pf_m = next_pf
                 break
-
+            seen_pf.add(emp_pf_m)
             emp_pf_m = next_pf
+    else:
+        emp_pf_m = 0
 
     # 11. Final FBP: Excel D7
-    fbp_m = _excel_round(
+    # Guard against negative FBP when ₹22,500 basic floor exceeds low monthly fixed pay.
+    fbp_m_raw = _excel_round(
         fixed_c_m
         - Decimal(basic_m)
         - Decimal(emp_pf_m)
         - Decimal(emp_esic_m)
     )
+    if fbp_m_raw < 0:
+        basic_m = max(0, _excel_round(fixed_c_m - Decimal(emp_pf_m) - Decimal(emp_esic_m)))
+        emp_esic_m = 0 if basic_m > 21000 else _excel_round(Decimal(basic_m) * Decimal("0.0325"))
+        basic_m = max(0, _excel_round(fixed_c_m - Decimal(emp_pf_m) - Decimal(emp_esic_m)))
+        fbp_m = 0
+    else:
+        fbp_m = fbp_m_raw
 
     # 12. Final Table I allocation
     fbp = allocate_fbp_components(
@@ -2214,8 +2349,13 @@ def generate_salary_annexure_pdf(annexure, extra_data=None):
         probation_period = html_lib.escape(str(extra["probation_period"]).strip())
     else:
         probation_period = "6 months" if is_us else "3 months"
-    notice_probation = html_lib.escape(str(extra.get("notice_period_probation") or "1 Month").strip())
-    notice_confirmation = html_lib.escape(str(extra.get("notice_period_confirmation") or "2 Months").strip())
+    notice_prob_raw, notice_conf_raw = resolve_notice_periods(
+        candidate=candidate,
+        overrides=extra,
+        onboarding_form=onboarding_form,
+    )
+    notice_probation = html_lib.escape(notice_prob_raw)
+    notice_confirmation = html_lib.escape(notice_conf_raw)
 
     joining_raw = (
         extra.get("joining_date")
@@ -2798,6 +2938,92 @@ def _resolve_offer_salutation(candidate, candidate_name_raw):
     return "Mr./Ms."
 
 
+def _extract_approval_note_notice_periods(candidate):
+    """
+    Read notice_period_probation / notice_period_confirmation from the candidate's
+    latest approved ApprovalNote payload (falling back to the latest ApprovalNote).
+    Returns (probation_str, confirmation_str), each possibly empty string.
+    """
+    if candidate is None:
+        return "", ""
+    notes = []
+    # Support SimpleNamespace/mocked candidates without a DB pk safely
+    if hasattr(candidate, "approval_notes") and hasattr(candidate.approval_notes, "order_by"):
+        try:
+            notes = list(candidate.approval_notes.order_by("-created_at")[:5])
+        except Exception:
+            notes = []
+    elif getattr(candidate, "pk", None) is not None:
+        try:
+            from onboarding.models import ApprovalNote
+            notes = list(
+                ApprovalNote.objects.filter(candidate=candidate).order_by("-created_at")[:5]
+            )
+        except Exception:
+            notes = []
+
+    if not notes:
+        return "", ""
+
+    # Prefer approved note if any; otherwise latest note
+    ordered = [n for n in notes if getattr(n, "status", None) == "approved"] + [
+        n for n in notes if getattr(n, "status", None) != "approved"
+    ]
+    prob = ""
+    conf = ""
+    for note in ordered:
+        payload = getattr(note, "payload", None) or {}
+        if not isinstance(payload, dict):
+            continue
+        if not prob:
+            raw_p = payload.get("notice_period_probation")
+            if raw_p is not None and str(raw_p).strip():
+                prob = str(raw_p).strip()
+        if not conf:
+            raw_c = payload.get("notice_period_confirmation")
+            if raw_c is not None and str(raw_c).strip():
+                conf = str(raw_c).strip()
+        if prob and conf:
+            break
+    return prob, conf
+
+
+def resolve_notice_periods(candidate=None, overrides=None, onboarding_form=None, default_probation="1 Month", default_confirmation="2 Months"):
+    """
+    Resolve (notice_period_probation, notice_period_confirmation) with clear precedence:
+    1. Explicit overrides / extra_data
+    2. OnboardingForm fields (when present and non-empty)
+    3. ApprovalNote payload (prefers approved note, else latest)
+    4. Defaults ('1 Month', '2 Months')
+    """
+    ov = overrides if isinstance(overrides, dict) else {}
+    if onboarding_form is None and candidate is not None:
+        try:
+            onboarding_form = getattr(candidate, "onboarding_form", None)
+        except Exception:
+            onboarding_form = None
+
+    def _clean(val):
+        s = str(val).strip() if val is not None else ""
+        return s
+
+    prob = _clean(ov.get("notice_period_probation")) or (
+        _clean(getattr(onboarding_form, "notice_period_probation", None)) if onboarding_form else ""
+    )
+    conf = _clean(ov.get("notice_period_confirmation")) or (
+        _clean(getattr(onboarding_form, "notice_period_confirmation", None)) if onboarding_form else ""
+    )
+
+    if not prob or not conf:
+        an_prob, an_conf = _extract_approval_note_notice_periods(candidate)
+        if not prob:
+            prob = an_prob
+        if not conf:
+            conf = an_conf
+
+    return prob or default_probation, conf or default_confirmation
+
+
 def _extract_joining_bonus(candidate, annexure, extra_data=None):
     """Extract optional positive joining bonus amount from extra_data, annexure, or candidate."""
     raw_candidates = []
@@ -2995,12 +3221,12 @@ def build_default_offer_fields(
     joining_date_obj = reconfirmed_joining_date or getattr(candidate, "joining_date", None) or today
     profile = resolve_department_annexure_profile(department=dept_display, team=team_raw, designation=designation)
 
-    notice_prob = (
-        getattr(onboarding_form, "notice_period_probation", None) if onboarding_form else None
-    ) or profile["notice_period_probation"]
-    notice_conf = (
-        getattr(onboarding_form, "notice_period_confirmation", None) if onboarding_form else None
-    ) or profile["notice_period_confirmation"]
+    notice_prob, notice_conf = resolve_notice_periods(
+        candidate=candidate,
+        onboarding_form=onboarding_form,
+        default_probation=profile["notice_period_probation"],
+        default_confirmation=profile["notice_period_confirmation"],
+    )
 
     comp = compute_offer_compensation(annexure)
     joining_bonus = _extract_joining_bonus(candidate, annexure)
@@ -3174,18 +3400,13 @@ def generate_offer_letter_pdf(
     joining_date_str = _format_offer_date_str(joining_date_raw, fallback_date=today)
     joining_date_esc = html_lib.escape(joining_date_str)
 
-    notice_probation_raw = (
-        overrides.get("notice_period_probation")
-        or (getattr(onboarding_form, "notice_period_probation", None) if onboarding_form else None)
-        or "1 Month"
+    notice_probation_raw, notice_confirmation_raw = resolve_notice_periods(
+        candidate=candidate,
+        overrides=overrides,
+        onboarding_form=onboarding_form,
     )
-    notice_confirmation_raw = (
-        overrides.get("notice_period_confirmation")
-        or (getattr(onboarding_form, "notice_period_confirmation", None) if onboarding_form else None)
-        or "2 Months"
-    )
-    notice_probation = html_lib.escape(str(notice_probation_raw).strip() or "1 Month")
-    notice_confirmation = html_lib.escape(str(notice_confirmation_raw).strip() or "2 Months")
+    notice_probation = html_lib.escape(notice_probation_raw)
+    notice_confirmation = html_lib.escape(notice_confirmation_raw)
 
     reporting_time_raw = str(overrides.get("reporting_time") or "10:30 AM").strip() or "10:30 AM"
     reporting_time_esc = html_lib.escape(reporting_time_raw)
@@ -4033,8 +4254,11 @@ def resolve_statutory_candidate_context(
         joining_bonus=joining_bonus,
     )
 
-    notice_probation = (extra.get("notice_period_probation") or "1 Month").strip()
-    notice_confirmation = (extra.get("notice_period_confirmation") or "2 Months").strip()
+    notice_probation, notice_confirmation = resolve_notice_periods(
+        candidate=candidate,
+        overrides=extra,
+        onboarding_form=onboarding_form,
+    )
 
     pan_number = str(extra.get("pan_number") or getattr(candidate, "pan_number", None) or "").strip()
     father_name = str(

@@ -15,6 +15,7 @@ from .utils.pdf_maker import (
     resolve_annexure_notes,
     resolve_grade_from_ctc,
     normalize_pf_mode,
+    validate_pf_mode_for_ctc,
 )
 # class CandidateSerializer(serializers.ModelSerializer):
 #     class Meta:
@@ -84,6 +85,9 @@ class SalaryComponentSerializer(serializers.ModelSerializer):
 class SalaryAnnexureSerializer(serializers.ModelSerializer):
     candidate_id = serializers.UUIDField(write_only=True)
     annexure_id = serializers.UUIDField(source="id", read_only=True)
+    bonus_rate = serializers.CharField(write_only=True, required=False, allow_null=True, allow_blank=True)
+    custom_bonus_rate = serializers.CharField(write_only=True, required=False, allow_null=True, allow_blank=True)
+    bonus_rate_percent = serializers.CharField(write_only=True, required=False, allow_null=True, allow_blank=True)
     components = SalaryComponentSerializer(many=True, required=False)
     effective_notes = serializers.SerializerMethodField(read_only=True)
     portal_url = serializers.SerializerMethodField(read_only=True)
@@ -91,7 +95,8 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
     class Meta:
         model = SalaryAnnexure
         fields = [
-            "annexure_id","job_application","designation","department","grade","pf_mode","effective_from","gross_monthly",
+            "annexure_id","job_application","designation","department","grade","pf_mode",
+            "bonus_rate","custom_bonus_rate","bonus_rate_percent","effective_from","gross_monthly",
             "ctc_annual","net_monthly","notes","custom_annexure_notes","effective_notes","status","revision_count",
             "candidate_portal_token","candidate_portal_sent_at","candidate_responded_at","portal_url","rejection_reason",
             "components","created_at","updated_at","candidate_id","components",
@@ -123,6 +128,19 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
             "basic_da": {"required": False},
             "basket_allowances": {"required": False},
         }
+
+    def validate(self, attrs):
+        ctc_val = attrs.get("ctc_annual")
+        if ctc_val is None and self.instance is not None:
+            ctc_val = getattr(self.instance, "ctc_annual", None)
+        pf_mode_val = attrs.get("pf_mode")
+        if pf_mode_val is None and self.instance is not None:
+            pf_mode_val = getattr(self.instance, "pf_mode", None)
+        try:
+            validate_pf_mode_for_ctc(ctc_val, pf_mode=pf_mode_val)
+        except ValueError as exc:
+            raise serializers.ValidationError({"pf_mode": str(exc)})
+        return attrs
 
     def validate_custom_annexure_notes(self, value):
         try:
@@ -170,9 +188,11 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         reconciled = _reconcile_salary_annexure_fields(validated_data)
         validated_data.update(reconciled)
 
-        # ctc_monthly is computed internally by calculate_salary_annexure_from_ctc
-        # but does not exist on the SalaryAnnexure model → must be stripped before get_or_create
+        # ctc_monthly & bonus rate override fields are computed/input-only (not on model)
         validated_data.pop("ctc_monthly", None)
+        validated_data.pop("bonus_rate", None)
+        validated_data.pop("custom_bonus_rate", None)
+        validated_data.pop("bonus_rate_percent", None)
 
         if not validated_data.get("grade") and validated_data.get("ctc_annual") is not None:
             validated_data["grade"] = resolve_grade_from_ctc(validated_data["ctc_annual"])
@@ -207,9 +227,11 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         reconciled = _reconcile_salary_annexure_fields(validated_data)
         validated_data.update(reconciled)
 
-        # ctc_monthly is computed internally by calculate_salary_annexure_from_ctc
-        # but does not exist on the SalaryAnnexure model → must be stripped before update
+        # ctc_monthly & bonus rate override fields are computed/input-only (not on model)
         validated_data.pop("ctc_monthly", None)
+        validated_data.pop("bonus_rate", None)
+        validated_data.pop("custom_bonus_rate", None)
+        validated_data.pop("bonus_rate_percent", None)
 
         # update annexure fields
         for attr, value in validated_data.items():
@@ -533,6 +555,9 @@ def _reconcile_salary_annexure_fields(payload):
             designation=data.get("designation"),
             department=data.get("department"),
             pf_mode=data.get("pf_mode"),
+            bonus_rate=data.get("bonus_rate"),
+            custom_bonus_rate=data.get("custom_bonus_rate"),
+            bonus_rate_percent=data.get("bonus_rate_percent"),
         )
         for k, v in calc.items():
             if k in salary_key_set and k != "ctc_monthly":  # never return ctc_monthly (not on model)
