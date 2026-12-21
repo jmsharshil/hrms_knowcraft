@@ -416,7 +416,7 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
                 work_type="work_from_home",
                 reporting_time="10:30 AM",
                 office_address="Gurugram",
-                hr_contact_details="Team HR (hr@knowcraft.in)",
+                hr_contact_details="Radhika Mittal (9582822161)",
                 cc=[],
             )
             self.assertTrue(candidate.is_doj_minus_2_triggered)
@@ -466,12 +466,16 @@ class OnboardingNotificationRoutingTests(SimpleTestCase):
             send_welcome_email(candidate)
             mock_send_email.assert_called_once()
             self.assertEqual(mock_send_email.call_args.kwargs["to"], "personal@example.com")
-            self.assertIn("work-from-office arrangement", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("Life at Knowcraft", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("Ahmedabad Office Add", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("May 15th, 2026", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("Radhika Mittal", mock_send_email.call_args.kwargs["template"])
 
             mock_send_email.reset_mock()
             notify_candidate(candidate, "welcome_joining")
             mock_send_email.assert_called_once()
-            self.assertIn("work-from-office arrangement", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("What to Expect on Your First Day", mock_send_email.call_args.kwargs["template"])
+            self.assertIn("A Thought to Start With", mock_send_email.call_args.kwargs["template"])
 
     def test_45_and_90_day_call_reminders_send_to_hr_and_cc_hod(self):
         from onboarding.utils.notifications import notify_internal

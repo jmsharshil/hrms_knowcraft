@@ -1131,9 +1131,14 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     **extra_context
                 }
                 if stage in ("welcome_wfo", "welcome_wfh"):
+                    raw_office = template_context.get("office_address") or resolve_welcome_office_address(candidate)
+                    office_city, formatted_office_address = resolve_welcome_office_display(raw_office)
                     template_context.setdefault("reporting_time", "10:30 AM")
-                    template_context.setdefault("office_address", resolve_welcome_office_address(candidate))
-                    template_context.setdefault("hr_contact_details", "Team HR (hr@knowcraft.in)")
+                    template_context["office_address"] = formatted_office_address
+                    template_context.setdefault("office_city", office_city)
+                    template_context.setdefault("formatted_doj", format_welcome_doj(getattr(candidate, "joining_date", None)))
+                    template_context.setdefault("hr_contact_details", DEFAULT_WELCOME_POC)
+                    template_context.setdefault("hr_signoff_name", DEFAULT_WELCOME_SIGNOFF)
                 try:
                     has_onboarding_form = getattr(candidate, 'onboarding_form', None) is not None
                 except ObjectDoesNotExist:
@@ -2195,23 +2200,100 @@ def resolve_welcome_office_address(candidate: Any, default: str = "Gurugram") ->
     return default
 
 
+DEFAULT_WELCOME_POC = "Radhika Mittal (9582822161)"
+DEFAULT_WELCOME_SIGNOFF = "Radhika Mittal"
+
+_WELCOME_OFFICE_ADDRESSES = {
+    "indore": (
+        "Indore",
+        "Indore Office Add : (2nd Floor, Winway World Offices Commercial, B – 7, near Scheme 54 PU4, Scheme No 54, Indore, Madhya Pradesh 452010)",
+    ),
+    "gurugram": (
+        "Gurugram",
+        "Gurugram Office Add : (07th Floor, Gate No. 04, Ambience Island, NH 48, Gurugram, 122002)",
+    ),
+    "gurgaon": (
+        "Gurugram",
+        "Gurugram Office Add : (07th Floor, Gate No. 04, Ambience Island, NH 48, Gurugram, 122002)",
+    ),
+    "ahmedabad": (
+        "Ahmedabad",
+        "Ahmedabad Office Add : (14th Floor, 1410, West Wing, Venus Stratum, Jhansi Ki Rani, B/H GSRTC Bus Stop, Nehrunagar, Ahmedabad – 380015, Gujarat, India)",
+    ),
+}
+
+
+def resolve_welcome_office_display(location_value: Optional[str]) -> tuple[str, str]:
+    """
+    Map a short city/location (e.g. 'Indore') to (city_label, full_office_address_line).
+    Preserves custom/full addresses if already provided or unrecognized.
+    """
+    raw = str(location_value or "").strip()
+    if not raw:
+        return "Gurugram", _WELCOME_OFFICE_ADDRESSES["gurugram"][1]
+    lowered = raw.lower()
+    if lowered in _WELCOME_OFFICE_ADDRESSES:
+        return _WELCOME_OFFICE_ADDRESSES[lowered]
+    for key, (city_label, full_addr) in _WELCOME_OFFICE_ADDRESSES.items():
+        if key in lowered:
+            # If caller only passed a short label or city prefix, expand to canonical full address.
+            if len(raw) <= 30:
+                return city_label, full_addr
+            return city_label, raw
+    return raw, raw
+
+
+def format_welcome_doj(joining_date: Any) -> str:
+    """Format date/string like 'December 14th, 2026' (or return raw string if unparseable)."""
+    from datetime import date, datetime
+
+    if not joining_date:
+        return ""
+    parsed = None
+    if isinstance(joining_date, datetime):
+        parsed = joining_date.date()
+    elif isinstance(joining_date, date):
+        parsed = joining_date
+    else:
+        raw = str(joining_date).strip()
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+            try:
+                parsed = datetime.strptime(raw[:10], fmt).date()
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return raw
+
+    day = parsed.day
+    if 11 <= (day % 100) <= 13:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    return f"{parsed.strftime('%B')} {day}{suffix}, {parsed.year}"
+
+
 def resolve_welcome_stage(work_type: Optional[str]) -> str:
     """Resolve welcome email template stage strictly to 'welcome_wfh' or 'welcome_wfo'."""
     normalized = re.sub(r"[\s-]+", "_", str(work_type or "").strip().upper())
     return "welcome_wfh" if normalized in {"WFH", "WORK_FROM_HOME", "HOME", "REMOTE"} else "welcome_wfo"
 
 
-def send_welcome_email(candidate: Any, work_type: Optional[str] = None, reporting_time: str = "10:30 AM", office_address: Optional[str] = None, hr_contact_details: str = "Team HR (hr@knowcraft.in)", cc: list = None) -> bool:
+def send_welcome_email(candidate: Any, work_type: Optional[str] = None, reporting_time: str = "10:30 AM", office_address: Optional[str] = None, hr_contact_details: str = DEFAULT_WELCOME_POC, hr_signoff_name: str = DEFAULT_WELCOME_SIGNOFF, cc: list = None) -> bool:
     """
     Sends Welcome Email to candidate using strictly 'welcome_wfo' or 'welcome_wfh'.
     """
     resolved_work_type = resolve_welcome_work_type(candidate, work_type)
     stage = resolve_welcome_stage(resolved_work_type)
-    resolved_address = office_address if office_address is not None else resolve_welcome_office_address(candidate)
+    raw_address = office_address if office_address is not None else resolve_welcome_office_address(candidate)
+    office_city, formatted_office_address = resolve_welcome_office_display(raw_address)
     extra_context = {
         "reporting_time": reporting_time,
-        "office_address": resolved_address,
+        "office_address": formatted_office_address,
+        "office_city": office_city,
+        "formatted_doj": format_welcome_doj(getattr(candidate, "joining_date", None)),
         "hr_contact_details": hr_contact_details,
+        "hr_signoff_name": hr_signoff_name,
     }
     return notify_candidate(candidate=candidate, stage=stage, cc=cc, extra_context=extra_context)
 
@@ -2231,6 +2313,14 @@ def _resolve_candidate_photograph_url(candidate: Any) -> str:
             return ""
         photo = getattr(documents, "photograph", None)
         if not photo:
+            return ""
+        photo_name = (getattr(photo, "name", "") or "").lower()
+        allowed_exts = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+        if photo_name and not photo_name.endswith(allowed_exts):
+            logger.warning(
+                "Skipping non-image candidate photograph '%s' for Day 0 welcome email.",
+                photo_name,
+            )
             return ""
         # Prefer the configured storage backend URL (Azure returns an absolute URL).
         try:
@@ -2300,20 +2390,34 @@ def send_day0_candidate_welcome_email(candidate: Any, cc: list = None) -> bool:
                     edu_bits.append(degree or inst)
             elif isinstance(item, str) and item.strip():
                 edu_bits.append(item.strip())
+    # Determine pronouns from onboarding_form.gender when available
+    gender = ""
+    try:
+        form = getattr(candidate, "onboarding_form", None)
+        gender = (getattr(form, "gender", None) or "").strip().lower()
+    except ObjectDoesNotExist:
+        pass
+    if gender == "male":
+        subject_pronoun, reach_pronoun, object_pronoun = "He", "He", "him"
+    elif gender == "female":
+        subject_pronoun, reach_pronoun, object_pronoun = "She", "She", "her"
+    else:
+        subject_pronoun, reach_pronoun, object_pronoun = "He/She", "He/She", "them"
+
     experience_parts = []
     if current_employer:
         experience_parts.append(f"previously worked at <strong>{current_employer}</strong>")
     if edu_bits:
         experience_parts.append(f"holds <strong>{' and '.join(edu_bits)}</strong>")
     experience_line = (
-        "He/She " + " and ".join(experience_parts) + "."
+        f"{subject_pronoun} " + " and ".join(experience_parts) + "."
         if experience_parts
         else "We are excited to have them join the Knowcraft family."
     )
 
     location = (getattr(candidate, "location", None) or "").strip()
     if location:
-        personal_line = f"they are based out of <strong>{location}</strong>."
+        personal_line = f"{subject_pronoun.lower()} is based out of <strong>{location}</strong>."
         location_line = f" and is based out of <strong>{location}</strong>."
     else:
         personal_line = "we look forward to the skills and enthusiasm they bring."
@@ -2328,15 +2432,24 @@ def send_day0_candidate_welcome_email(candidate: Any, cc: list = None) -> bool:
     photo_url = _resolve_candidate_photograph_url(candidate)
     if photo_url:
         candidate_photo_block = (
+            '<table role="presentation" border="0" cellpadding="0" cellspacing="0" '
+            'style="border-collapse:collapse;margin:0;border:3px solid #000000;'
+            'box-shadow:2px 3px 6px rgba(0,0,0,0.22);background-color:#ffffff;">'
+            '<tr><td style="padding:0;line-height:0;font-size:0;">'
             f'<img src="{photo_url}" alt="{getattr(candidate, "candidate_name", "Candidate")}" '
-            f'style="max-width:180px;width:180px;height:180px;object-fit:cover;border-radius:12px;'
-            f'border:3px solid #e2e8f0;display:block;margin:0 auto;">'
+            'width="84" height="100" '
+            'style="display:block;width:84px;height:100px;object-fit:cover;'
+            'object-position:top center;border:0;outline:none;text-decoration:none;">'
+            '</td></tr></table>'
         )
     else:
         candidate_photo_block = (
-            '<div style="width:180px;height:180px;border-radius:12px;border:3px solid #e2e8f0;'
-            'background:#f1f5f9;margin:0 auto;line-height:180px;text-align:center;'
-            'color:#94a3b8;font-size:14px;">Photo</div>'
+            '<table role="presentation" border="0" cellpadding="0" cellspacing="0" '
+            'style="border-collapse:collapse;margin:0;border:3px solid #000000;'
+            'background-color:#f1f5f9;">'
+            '<tr><td width="84" height="100" align="center" valign="middle" '
+            'style="width:84px;height:100px;text-align:center;vertical-align:middle;'
+            'color:#64748b;font-family:Arial,Helvetica,sans-serif;font-size:12px;">Photo</td></tr></table>'
         )
 
     extra_context = {
@@ -2344,6 +2457,8 @@ def send_day0_candidate_welcome_email(candidate: Any, cc: list = None) -> bool:
         "experience_line": experience_line,
         "personal_line": personal_line,
         "location_line": location_line,
+        "reach_pronoun": reach_pronoun,
+        "object_pronoun": object_pronoun,
         "work_email": work_email,
         "candidate_photo_block": candidate_photo_block,
         "candidate_photo_url": photo_url,
