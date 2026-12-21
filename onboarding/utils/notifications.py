@@ -1155,6 +1155,8 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     ]
                 )
                 if is_onboarding_stage:
+                    from .cc_rules import normalize_single_recipient_and_cc
+
                     final_cc = [c for c in (cc or []) if c and c.lower() != "talent@knowcraft.in"]
                     try:
                         hr_recipients = resolve_internal_emails(candidate, ["hr"])
@@ -1163,6 +1165,11 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                                 final_cc.append(hr_email)
                     except Exception as e:
                         logger.warning(f"Could not resolve internal HR emails for CC: {e}")
+                    recipient_email, final_cc = normalize_single_recipient_and_cc(
+                        recipient_email,
+                        final_cc,
+                        always_cc_hr=True,
+                    )
                     use_default_cc = False
                 else:
                     final_cc = cc
@@ -1183,7 +1190,7 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     template=html_template.format(**template_context),
                     attachments=attachments,
                     use_default_cc=use_default_cc,
-                    event="onboarding_stage_update",
+                    event=stage if is_onboarding_stage else "onboarding_stage_update",
                     email_type="candidate",
                     candidate=candidate
                 )

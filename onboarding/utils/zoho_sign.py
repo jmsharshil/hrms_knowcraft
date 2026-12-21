@@ -602,7 +602,7 @@ def _extract_city_from_branch_override(override_clean):
 
 
 def resolve_branch_location(candidate, branch_address_override=None):
-    """
+    """ 
     Resolve `(city_display, branch_address)` for a candidate from MRF/Job location
     matched against `slots.models.InterviewLocation`.
     When `branch_address_override` is passed (e.g. during offer re-dispatch), derive
@@ -2947,7 +2947,11 @@ def send_statutory_document_to_zoho(
 
     # Pre-flight guard — must exist before PDF gen + Zoho dispatch (blocks both
     # generate_esign_documents(auto_send_statutory=True) and send_documents_for_esign).
-    form = getattr(candidate, "onboarding_form", None)
+    from django.core.exceptions import ObjectDoesNotExist
+    try:
+        form = getattr(candidate, "onboarding_form", None)
+    except ObjectDoesNotExist:
+        form = None
     if not form or not form.has_required_esign_preflight_fields():
         logger.info(
             "Blocking auto-dispatch of %s for %s: missing pre-flight fields "
@@ -3239,6 +3243,8 @@ def send_undertaking_signoff(app):
         crafter_code = onboarding_form.crafter_id or ""
     except Exception:
         logger.warning(f"No onboarding form found for {app.candidate_name}. Using defaults.")
+
+    crafter_code = (crafter_code or "").strip() or "N/A"
 
     recipient_email = getattr(app, 'work_email', None)
     if not recipient_email:
