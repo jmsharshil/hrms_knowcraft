@@ -542,21 +542,29 @@ def send_hr_annexure_decision_email(annexure, decision, reason=""):
     formatted_effective_from = format_annexure_date(getattr(annexure, "effective_from", None))
 
     ctc_annual = getattr(annexure, "ctc_annual", None)
-    if ctc_annual is not None:
+    if ctc_annual is not None and str(ctc_annual).strip() != "":
         try:
-            ctc_annual = int(round(float(ctc_annual)))
+            ctc_annual = f"{int(round(float(ctc_annual))):,}"
         except (ValueError, TypeError):
             ctc_annual = str(ctc_annual)
+    else:
+        ctc_annual = "-"
+
+    prepared_by_name = (
+        (getattr(prepared_by, "name", None) or "").strip()
+        or (getattr(prepared_by, "username", None) or "").strip()
+        or "HR"
+    )
 
     template_context = {
         "candidate": candidate,
-        "candidate_name": getattr(candidate, "candidate_name", "Candidate"),
+        "candidate_name": getattr(candidate, "candidate_name", "Candidate") or "Candidate",
         "candidate_id": getattr(candidate, "id", ""),
-        "prepared_by": getattr(prepared_by, "name", getattr(prepared_by, "username", "HR")),
+        "prepared_by": prepared_by_name,
         "version": version,
         "formatted_effective_from": formatted_effective_from,
         "annexure_ctc_annual": ctc_annual,
-        "rejection_reason": reason or "No specific reason provided",
+        "rejection_reason": (reason or "").strip() or "No reason provided",
         "FRONTEND_URL": getattr(settings, "FRONTEND_URL", "https://hrms.knowcraft.in"),
     }
 

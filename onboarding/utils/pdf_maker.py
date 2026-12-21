@@ -371,6 +371,17 @@ def _render_letterhead_html_pdf(
     """Render HTML to PDF with Knowcraft letterhead using WeasyPrint or xhtml2pdf fallback."""
     target_pagesize = pagesize or letter
     letterhead_path = _get_letterhead_path()
+    # For Zoho Sign (for_esign=True), always composite the letterhead as a true bottom
+    # PDF layer beneath transparent content so PDF viewers / Zoho Sign never mask or
+    # slice the watermark with white HTML block backgrounds.
+    if for_esign:
+        try:
+            raw_pdf = html_to_pdf_modern(html_without_bg)
+        except Exception:
+            raw_pdf = html_to_pdf(html_without_bg)
+        return _overlay_letterhead_pdf(
+            raw_pdf, letterhead_path, for_esign=for_esign, pagesize=target_pagesize
+        )
     try:
         if html_to_pdf_modern.__name__ != "html_to_pdf_modern":
             if html_to_pdf_modern is html_to_pdf:
@@ -3541,15 +3552,18 @@ def generate_offer_letter_pdf(
 <style>
     @page {{
         size: letter;
-        margin: 0.88in 0.88in 1.18in 0.88in;
+        margin: 0.88in 0.88in 1.55in 0.88in;
     }}
-    body {{
+    html, body {{
         font-family: "Source Sans Pro", Calibri, Arial, sans-serif;
         font-size: 9.5pt;
         color: #000000;
         line-height: 1.14;
         margin: 0;
         padding: 0;
+        background-color: transparent;
+    }}
+    p, div, span {{
         background-color: transparent;
     }}
     .letterhead-bg {{

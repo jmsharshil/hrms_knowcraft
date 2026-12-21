@@ -3187,7 +3187,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                     <tr>
                                         <td style="padding:12px 16px;">
                                             <strong>Effective From:</strong> {{formatted_effective_from}}<br>
-                                            <strong>CTC (Annual):</strong> ₹{{annexure_ctc_annual or '-'}}
+                                            <strong>CTC (Annual):</strong> ₹{{annexure_ctc_annual}}
                                         </td>
                                     </tr>
                                 </table>
@@ -3231,8 +3231,8 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#ef4444;font-size:24px;font-weight:600;">Salary Annexure Rejected by Candidate</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
-                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed the Salary Annexure (v{{version}}) and has **rejected** it.</p>
-                                <p style="margin:0 0 16px 0;color:#b91c1c;"><strong>Rejection Reason:</strong> {{rejection_reason or 'No reason provided'}}</p>
+                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed the Salary Annexure (v{{version}}) and has <strong>rejected</strong> it.</p>
+                                <p style="margin:0 0 16px 0;color:#b91c1c;"><strong>Rejection Reason:</strong> {{rejection_reason}}</p>
                                 <p style="margin:0 0 16px 0;">Please review the candidate's feedback, update the annexure accordingly, save a new revision, and resend it to the candidate for approval.</p>
                                 <p style="margin:25px 0 30px 0;text-align:center;">
                                     <a href="{{FRONTEND_URL}}/onboarding/task-list/{{candidate_id}}" 
