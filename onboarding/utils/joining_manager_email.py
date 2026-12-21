@@ -204,6 +204,7 @@ def send_joining_day_manager_email(application):
         return False
 
     candidate_name = (application.candidate_name or "").strip()
+    subject = f"Joining Day Information - {candidate_name}"
     team_manager_name = (getattr(application, "team_manager_name", None) or "").strip() or resolved["team manager"]["name"]
     reporting_manager_name = (getattr(application, "reporting_manager_name", None) or "").strip() or resolved["reporting manager"]["name"]
     text = (
@@ -264,7 +265,6 @@ def send_joining_day_manager_email(application):
         always_cc_hr=True,
     )
     resolved_to = primary_to or candidate_email
-    subject = f"Joining Day Information - {candidate_name}"
     send_attempted_at = timezone.now()
     send_email(
         to=resolved_to,
