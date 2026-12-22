@@ -1137,8 +1137,9 @@ def notify_candidate(candidate: Any, stage: str, cc: list = None, feedback_link:
                     template_context["office_address"] = formatted_office_address
                     template_context.setdefault("office_city", office_city)
                     template_context.setdefault("formatted_doj", format_welcome_doj(getattr(candidate, "joining_date", None)))
-                    template_context.setdefault("hr_contact_details", DEFAULT_WELCOME_POC)
-                    template_context.setdefault("hr_signoff_name", DEFAULT_WELCOME_SIGNOFF)
+                    poc_details, poc_signoff = resolve_welcome_poc(office_city)
+                    template_context.setdefault("hr_contact_details", poc_details)
+                    template_context.setdefault("hr_signoff_name", poc_signoff)
                 try:
                     has_onboarding_form = getattr(candidate, 'onboarding_form', None) is not None
                 except ObjectDoesNotExist:
@@ -2209,6 +2210,27 @@ def resolve_welcome_office_address(candidate: Any, default: str = "Gurugram") ->
 
 DEFAULT_WELCOME_POC = "Radhika Mittal (9582822161)"
 DEFAULT_WELCOME_SIGNOFF = "Radhika Mittal"
+
+_WELCOME_OFFICE_POCS = {
+    "ahmedabad": ("Harshika Keswani - 7567865241", "Harshika Keswani"),
+    "gurugram": ("Radhika Mittal - 9582822161", "Radhika Mittal"),
+    "gurgaon": ("Radhika Mittal - 9582822161", "Radhika Mittal"),
+    "noida": ("", "HR Team"),
+}
+
+
+def resolve_welcome_poc(location_value: Optional[str]) -> tuple[str, str]:
+    """
+    Return (hr_contact_details, hr_signoff_name) for a branch/city location.
+    - Ahmedabad: Harshika Keswani - 7567865241
+    - Gurgaon / Gurugram: Radhika Mittal - 9582822161
+    - Noida: no POC currently assigned
+    """
+    lowered = str(location_value or "").strip().lower()
+    for key, value in _WELCOME_OFFICE_POCS.items():
+        if key in lowered:
+            return value
+    return DEFAULT_WELCOME_POC, DEFAULT_WELCOME_SIGNOFF
 
 _WELCOME_OFFICE_ADDRESSES = {
     "indore": (
