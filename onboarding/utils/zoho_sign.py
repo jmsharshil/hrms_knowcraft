@@ -757,11 +757,12 @@ def build_offer_letter_v2_prefill(
     else:
         is_us = _is_us_offer_variant(department, team_raw, designation)
 
-    probation_period = overrides.get("probation_period") or ("6 months" if is_us else "3 months")
+    from .pdf_maker import resolve_notice_periods, resolve_probation_period
+    default_prob_period, default_prob_words = resolve_probation_period(department, team_raw)
+    probation_period = overrides.get("probation_period") or default_prob_period
     probation_words = overrides.get("probation_words") or (
-        "6 (six) months" if ("6" in str(probation_period) or is_us) else "3 (three) months"
+        "6 (six) months" if "6" in str(probation_period) else default_prob_words
     )
-    from .pdf_maker import resolve_notice_periods
     notice_probation, notice_confirmation = resolve_notice_periods(
         candidate=candidate,
         overrides=overrides,

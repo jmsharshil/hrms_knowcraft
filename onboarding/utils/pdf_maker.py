@@ -214,19 +214,52 @@ def validate_pf_mode_for_ctc(ctc_annual, pf_mode=None, include_pf=True):
     return resolved
 
 
+_DEPARTMENT_PROBATION_MONTHS = {
+    "hr and administration": 3,
+    "internal accounts": 3,
+    "investment banking": 3,
+    "information technology": 3,
+    "marketing": 3,
+    "operations": 3,
+    "us taxation": 6,
+    "us accounts": 3,
+    "valuation": 3,
+}
+
+
+def resolve_probation_period(department="", team=""):
+    """
+    Return (probation_period, probation_words) for a department/team.
+    Only US Taxation has a 6-month probation; all other departments default to 3 months.
+    """
+    dept_key = " ".join(str(department or "").strip().lower().split())
+    team_key = " ".join(str(team or "").strip().lower().split())
+    months = _DEPARTMENT_PROBATION_MONTHS.get(dept_key)
+    if months is None:
+        if "us tax" in dept_key or "us tax" in team_key:
+            months = 6
+        else:
+            months = 3
+    if months == 6:
+        return "6 Months", "6 (six) months"
+    return "3 Months", "3 (three) months"
+
+
 def resolve_department_annexure_profile(department="", team="", designation=""):
     """
-    Resolve department-level rules (US Accounts / US Taxation vs General) for annexure
-    and offer-letter defaults: variant, probation period/words, notice periods, working hours.
+    Resolve department-level rules (US Taxation: 6m probation; other departments: 3m probation)
+    for annexure and offer-letter defaults: variant, probation period/words, notice periods, working hours.
     """
     dept_clean = str(department or "").strip()
-    is_us = _is_us_offer_variant(dept_clean, str(team or "").strip(), str(designation or "").strip())
+    team_clean = str(team or "").strip()
+    is_us = _is_us_offer_variant(dept_clean, team_clean, str(designation or "").strip())
     variant = "us_accounts" if is_us else "general"
+    probation_period, probation_words = resolve_probation_period(dept_clean, team_clean)
     return {
         "department": dept_clean,
         "variant": variant,
-        "probation_period": "6 months" if is_us else "3 months",
-        "probation_words": "6 (six) months" if is_us else "3 (three) months",
+        "probation_period": probation_period,
+        "probation_words": probation_words,
         "notice_period_probation": "1 Month",
         "notice_period_confirmation": "2 Months",
         "reporting_time": "10:30 AM",
@@ -2068,12 +2101,58 @@ _DEFAULT_OFFICE_ADDRESS = (
     "B/h GSRTC Bus Stop, Nehrunagar Ahmedabad \u2013 380015, Gujarat, India"
 )
 
-_INSURANCE_BENEFITS_TABLE_HTML = """<table class="ins-table" width="90%" cellpadding="0" cellspacing="0">
+_DEFAULT_INSURANCE_COVERAGE = (300000, 500000, 500000)
+
+# Mapping from normalized designation name -> (Group Medical, Group Personal Accident, Group Term Life)
+# Source: Insurance.xlsx
+_DESIGNATION_INSURANCE_COVERAGE = {
+    "peon": (300000, 500000, 500000),
+    "office manager": (300000, 500000, 500000),
+    "analyst": (300000, 500000, 500000),
+    "associate": (300000, 500000, 500000),
+    "advanced associate": (300000, 500000, 500000),
+    "advanced analyst": (300000, 500000, 500000),
+    "senior associate": (300000, 500000, 500000),
+    "senior associate i": (300000, 500000, 500000),
+    "senior associate ii": (300000, 500000, 500000),
+    "senior analyst i": (300000, 500000, 500000),
+    "senior analyst ii": (300000, 500000, 500000),
+    "team lead": (300000, 500000, 500000),
+    "assistant manager": (300000, 500000, 500000),
+    "associate manager": (300000, 500000, 500000),
+    "manager": (300000, 500000, 500000),
+    "senior manager": (300000, 500000, 4000000),
+    "associate vice president": (500000, 500000, 4000000),
+    "senior associate vice president": (500000, 500000, 4000000),
+    "vice president": (1000000, 500000, 4000000),
+}
+
+
+def resolve_insurance_coverage(designation=None):
+    """Return (group_medical, group_personal_accident, group_term_life) for a designation."""
+    key = " ".join(str(designation or "").strip().lower().split())
+    medical, accident, life = _DESIGNATION_INSURANCE_COVERAGE.get(
+        key, _DEFAULT_INSURANCE_COVERAGE
+    )
+    return {
+        "group_medical": medical,
+        "group_personal_accident": accident,
+        "group_term_life": life,
+    }
+
+
+def _build_insurance_benefits_table_html(designation=None):
+    """Build the 3-row Insurance Coverage table using designation-based limits from Insurance.xlsx."""
+    cov = resolve_insurance_coverage(designation)
+    return f"""<table class="ins-table" width="90%" cellpadding="0" cellspacing="0">
     <colgroup><col style="width: 72%;"><col style="width: 28%;"></colgroup>
-    <tr><td width="72%" style="width: 72%;">Group Medical Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 300000</td></tr>
-    <tr><td width="72%" style="width: 72%;">Group Personal Accident Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
-    <tr><td width="72%" style="width: 72%;">Group Term Life Insurance: You are insured to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
+    <tr><td width="72%" style="width: 72%;">Group Medical Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. {cov['group_medical']}</td></tr>
+    <tr><td width="72%" style="width: 72%;">Group Personal Accident Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. {cov['group_personal_accident']}</td></tr>
+    <tr><td width="72%" style="width: 72%;">Group Term Life Insurance: You are insured to the extent of</td><td width="28%" style="width: 28%;">Rs. {cov['group_term_life']}</td></tr>
 </table>"""
+
+
+_INSURANCE_BENEFITS_TABLE_HTML = _build_insurance_benefits_table_html()
 
 
 def _split_notes_around_insurance(entries):
@@ -2274,7 +2353,7 @@ def _build_sa_fbp_table_html(comp, table_class="annex-c-table"):
 </table>"""
 
 
-def _build_main_notes_block_html(resolved_notes, html_lib_mod=None):
+def _build_main_notes_block_html(resolved_notes, html_lib_mod=None, designation=None):
     """Build Notes section + inline 3-row Insurance Coverage table + optional Joining Bonus note."""
     import html as _html_lib
 
@@ -2299,7 +2378,7 @@ def _build_main_notes_block_html(resolved_notes, html_lib_mod=None):
         td_body_style=body_style,
         html_lib_mod=html_lib_mod,
     )
-    ins_html = _INSURANCE_BENEFITS_TABLE_HTML if has_ins else ""
+    ins_html = _build_insurance_benefits_table_html(designation) if has_ins else ""
     parts = []
     if pre_html or post_html:
         parts.append('<div class="bold" style="font-size: 9pt; margin-bottom: 4pt;">Notes:</div>')
@@ -2358,7 +2437,7 @@ def generate_salary_annexure_pdf(annexure, extra_data=None):
     if extra.get("probation_period"):
         probation_period = html_lib.escape(str(extra["probation_period"]).strip())
     else:
-        probation_period = "6 months" if is_us else "3 months"
+        probation_period, _ = resolve_probation_period(department_raw, team_raw)
     notice_prob_raw, notice_conf_raw = resolve_notice_periods(
         candidate=candidate,
         overrides=extra,
@@ -2385,6 +2464,7 @@ def generate_salary_annexure_pdf(annexure, extra_data=None):
         reg_addr_raw = str(branch_override).strip()
     elif candidate is not None:
         try:
+            from .zoho_sign import resolve_branch_location
             _, reg_addr_raw = resolve_branch_location(candidate, None)
         except Exception:
             reg_addr_raw = _DEFAULT_OFFICE_ADDRESS
@@ -2407,7 +2487,7 @@ def generate_salary_annexure_pdf(annexure, extra_data=None):
         extra_data=extra,
         joining_bonus=joining_bonus,
     )
-    main_notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib)
+    main_notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib, designation=designation_raw)
 
     fbp_entries = list(resolved_notes["fbp_notes"])
     if resolved_notes.get("separation_note"):
@@ -3432,7 +3512,7 @@ def generate_offer_letter_pdf(
     if overrides.get("probation_period"):
         probation_period = html_lib.escape(str(overrides["probation_period"]).strip())
     else:
-        probation_period = "6 months" if is_us else "3 months"
+        probation_period, _ = resolve_probation_period(department_raw, team_raw)
 
     if overrides.get("probation_words"):
         probation_words = html_lib.escape(str(overrides["probation_words"]).strip())
@@ -3962,12 +4042,7 @@ def generate_offer_letter_pdf(
 
 {f'<div class="bold" style="font-size: 8.5pt; margin-bottom: 2pt;">Notes:</div>' if (offer_notes_pre_html or offer_notes_post_html) else ''}
 {f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{offer_notes_pre_html}</table>' if offer_notes_pre_html else ''}
-{'''<table class="ins-table" width="90%" cellpadding="0" cellspacing="0">
-    <colgroup><col style="width: 72%;"><col style="width: 28%;"></colgroup>
-    <tr><td width="72%" style="width: 72%;">Group Medical Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 300000</td></tr>
-    <tr><td width="72%" style="width: 72%;">Group Personal Accident Insurance: You are covered to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
-    <tr><td width="72%" style="width: 72%;">Group Term Life Insurance: You are insured to the extent of</td><td width="28%" style="width: 28%;">Rs. 500000</td></tr>
-</table>''' if ins_split_idx is not None else ''}
+{_build_insurance_benefits_table_html(designation_raw) if ins_split_idx is not None else ''}
 {f'<table class="notes-table" width="100%" cellpadding="0" cellspacing="0">{offer_notes_post_html}</table>' if offer_notes_post_html else ''}
 
 <div class="page-break"></div>
@@ -4580,7 +4655,7 @@ def _build_service_agreement_annex_b_html(ctx):
         c,
         table_class="annex-c-table",
     )
-    notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib)
+    notes_html = _build_main_notes_block_html(resolved_notes, html_lib_mod=html_lib, designation=desig)
     fbp_table_html = _build_sa_fbp_table_html(c, table_class="annex-c-table")
 
     fbp_entries = list(resolved_notes["fbp_notes"])
