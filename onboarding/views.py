@@ -5648,6 +5648,7 @@ def _serialize_onboarding_call(request, call, can_view_documents):
         "id": str(call.id),
         "call_type": call.call_type,
         "organizer_email": call.organizer_email,
+        "attendee_emails": call.attendee_emails or [],
         "start_time": _format_call_datetime_ist(call.start_time),
         "end_time": _format_call_datetime_ist(call.end_time),
         "meeting_id": call.meeting_id,
@@ -5773,6 +5774,7 @@ class ScheduleD45CallAPI(APIView):
                         call_type="d45",
                         defaults={
                             "organizer_email": organizer_email,
+                            "attendee_emails": all_attendees,
                             "start_time": start_dt,
                             "end_time": end_dt,
                             "meeting_id": meeting_id,
@@ -5913,6 +5915,7 @@ class ScheduleD90CallAPI(APIView):
                         call_type="d90",
                         defaults={
                             "organizer_email": organizer_email,
+                            "attendee_emails": all_attendees,
                             "start_time": start_dt,
                             "end_time": end_dt,
                             "meeting_id": meeting_id,
@@ -6053,6 +6056,7 @@ class OnboardingJourneyAPI(APIView):
                 "id": str(call.id),
                 "call_type": call.call_type,
                 "organizer_email": call.organizer_email,
+                "attendee_emails": call.attendee_emails or [],
                 "start_time": _format_call_datetime_ist(call.start_time),
                 "end_time": _format_call_datetime_ist(call.end_time),
                 "meeting_id": call.meeting_id,

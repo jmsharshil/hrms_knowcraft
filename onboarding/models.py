@@ -935,6 +935,7 @@ class OnboardingCall(models.Model):
     call_type = models.CharField(max_length=10, choices=CALL_TYPE_CHOICES)
     
     organizer_email = models.EmailField(null=True, blank=True)
+    attendee_emails = models.JSONField(default=list, blank=True)
     start_time = models.DateTimeField(null=True, blank=True)
     end_time = models.DateTimeField(null=True, blank=True)
     
