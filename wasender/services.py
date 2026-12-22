@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 ALERT_STATUSES = {"disconnected", "logged_out", "expired", "need_scan", "need_passkey"}
 
 
-def _api_request(path, method="GET", payload=None):
+def _api_request(path, method="GET", payload=None, api_key=None):
     """Call Wasender using the same HTTP client stack as the existing sender.
 
     The previous urllib implementation was blocked by Wasender's Cloudflare
@@ -23,7 +23,7 @@ def _api_request(path, method="GET", payload=None):
     already uses requests.Session successfully, so this monitor deliberately
     uses requests as well and keeps the API host configurable.
     """
-    api_key = getattr(settings, "WASENDER_API_KEY", None)
+    api_key = api_key or getattr(settings, "WASENDER_API_KEY", None)
     if not api_key:
         raise RuntimeError("WASENDER_API_KEY is not configured")
     base = getattr(settings, "WASENDER_API_BASE", "https://www.wasenderapi.com").rstrip("/")
@@ -173,7 +173,18 @@ def start_reconnect():
     session_id = getattr(settings, "WASENDER_SESSION_ID", None)
     if not session_id:
         raise RuntimeError("WASENDER_SESSION_ID is not configured")
-    result = _api_request(f"/api/whatsapp-sessions/{session_id}/connect", method="POST", payload={"linkMethod": "qr"})
+    pat = getattr(settings, "WASENDER_PERSONAL_ACCESS_TOKEN", None)
+    if not pat:
+        raise RuntimeError(
+            "WASENDER_PERSONAL_ACCESS_TOKEN is not configured. "
+            "Generate a Personal Access Token in Wasender profile settings and set it in .env."
+        )
+    result = _api_request(
+        f"/api/whatsapp-sessions/{session_id}/connect",
+        method="POST",
+        payload={"linkMethod": "qr"},
+        api_key=pat,
+    )
     return result
 
 
@@ -181,7 +192,16 @@ def get_qr_code():
     session_id = getattr(settings, "WASENDER_SESSION_ID", None)
     if not session_id:
         raise RuntimeError("WASENDER_SESSION_ID is not configured")
-    result = _api_request(f"/api/whatsapp-sessions/{session_id}/qrcode")
+    pat = getattr(settings, "WASENDER_PERSONAL_ACCESS_TOKEN", None)
+    if not pat:
+        raise RuntimeError(
+            "WASENDER_PERSONAL_ACCESS_TOKEN is not configured. "
+            "Generate a Personal Access Token in Wasender profile settings and set it in .env."
+        )
+    result = _api_request(
+        f"/api/whatsapp-sessions/{session_id}/qrcode",
+        api_key=pat,
+    )
     if isinstance(result.get("data"), dict):
         result = result["data"]
     return result.get("qrCode") or result.get("qrcode") or result.get("qr_code")
