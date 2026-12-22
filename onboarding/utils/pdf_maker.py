@@ -2109,7 +2109,6 @@ def _build_sa_annex_a_table_html(
     <tr>
         <td colspan="2" width="100%" bgcolor="#153D64" class="navy-cell text-center" style="width:100%;background-color:#153D64;color:#FFFFFF;font-weight:bold;">Annexure A</td>
     </tr>
-    <tr><td class="bold">Name:</td><td>{candidate_name}</td></tr>
     <tr><td class="bold">Designation:</td><td>{designation}</td></tr>
     <tr><td class="bold">Department:</td><td>{department}</td></tr>
     <tr><td class="bold">Date of Joining:</td><td>{joining_date_str}</td></tr>

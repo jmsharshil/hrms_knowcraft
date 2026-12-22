@@ -216,9 +216,18 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         return annexure
     
     def update(self, instance, validated_data):
-        if instance.status not in ("draft", "rejected", "sent"):
+        app_status = (getattr(getattr(instance, "job_application", None), "status", None) or "").strip().lower()
+        if app_status in ("joined", "terminated_bgv", "terminated_misconduct", "terminated_other"):
             raise serializers.ValidationError(
-                "Only draft,sent or rejected annexure can be updated directly. Use revise for a new version."
+                "Salary annexure cannot be updated after the candidate has joined."
+            )
+
+        reopened_from_approved = False
+        if instance.status == "approved":
+            reopened_from_approved = True
+        elif instance.status not in ("draft", "rejected", "sent"):
+            raise serializers.ValidationError(
+                "Only draft, sent, rejected, or pre-joining approved annexure can be updated."
             )
         
         components = validated_data.pop("components", None)
@@ -238,6 +247,13 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
         if not getattr(instance, "grade", None) and getattr(instance, "ctc_annual", None) is not None:
             instance.grade = resolve_grade_from_ctc(instance.ctc_annual)
+
+        if reopened_from_approved:
+            instance.status = "draft"
+            instance.reviewed_by = None
+            instance.candidate_responded_at = None
+            instance.rejection_reason = None
+            instance.revision_count = (getattr(instance, "revision_count", 0) or 0) + 1
 
         instance.save()
 
