@@ -207,6 +207,12 @@ def send_joining_day_manager_email(application):
     subject = f"Joining Day Information - {candidate_name}"
     team_manager_name = (getattr(application, "team_manager_name", None) or "").strip() or resolved["team manager"]["name"]
     reporting_manager_name = (getattr(application, "reporting_manager_name", None) or "").strip() or resolved["reporting manager"]["name"]
+    shift_timing = (
+        (getattr(onboarding_form, "shift_timings", None) if onboarding_form else None)
+        or (getattr(application, "shift_timings", None))
+        or "8:30 AM to 6:00 PM"
+    )
+    shift_timing = str(shift_timing).strip()
     text = (
         f"Hi {candidate_name},\n\n"
         f"Please note that you will be a part of Mr. {team_manager_name}’s team, "
@@ -214,7 +220,7 @@ def send_joining_day_manager_email(application):
         "Additionally, all requests related to Attendance Regularization (AR), "
         "Leave applications, Comp Off, Claims, and other approvals in ZingHR "
         "will be reviewed and approved by your Reporting Manager.\n\n"
-        "Your designated shift timing will be 8:30 AM to 6:00 PM.\n\n"
+        f"Your designated shift timing will be {shift_timing}.\n\n"
         "Please feel free to reach out if you have any questions or require any assistance.\n\n"
         "Regards,"
     )
@@ -243,7 +249,7 @@ def send_joining_day_manager_email(application):
                         <p style="margin:0 0 16px 0;">We are pleased to share a few important details about your team and reporting structure. You will be a part of <strong>Mr. {escape(team_manager_name)}’s team</strong>, and <strong>{escape(reporting_manager_name)}</strong> will be your Reporting Manager.</p>
                         <p style="margin:0 0 16px 0;">All requests related to Attendance Regularization (AR), Leave applications, Comp Off, Claims, and other approvals in ZingHR will be reviewed and approved by your Reporting Manager.</p>
                         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:20px 0;background-color:#f3f7f8;border-left:4px solid #0b3a4a;">
-                            <tr><td style="padding:14px 18px;color:#123d4b;font-size:15px;line-height:1.5;"><strong>Designated Shift Timing</strong><br>8:30 AM to 6:00 PM</td></tr>
+                            <tr><td style="padding:14px 18px;color:#123d4b;font-size:15px;line-height:1.5;"><strong>Designated Shift Timing</strong><br>{escape(shift_timing)}</td></tr>
                         </table>
                         <p style="margin:0 0 20px 0;">Please feel free to reach out if you have any questions or require any assistance.</p>
                         <p style="margin:0 0 4px 0;color:#555555;">Regards,</p>
