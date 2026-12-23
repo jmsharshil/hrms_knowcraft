@@ -4356,13 +4356,24 @@ def resolve_statutory_candidate_context(
     ).strip()
     father_name = str(
         extra.get("father_name")
+        or (getattr(onboarding_form, "father_name", None) if onboarding_form else None)
         or bgv_payload.get("fathersName")
         or ""
     ).strip()
     dob_raw = extra.get("dob") or bgv_payload.get("dob") or getattr(candidate, "dob", None)
-    gender_raw = str(extra.get("gender") or bgv_payload.get("gender") or "").strip()
+    gender_raw = str(
+        extra.get("gender")
+        or (getattr(onboarding_form, "gender", None) if onboarding_form else None)
+        or bgv_payload.get("gender")
+        or ""
+    ).strip()
     permanent_address = (
         _format_permanent_address(extra.get("permanent_address"))
+        or (
+            str(getattr(onboarding_form, "permanent_address_aadhar", None) or "").strip()
+            if onboarding_form
+            else ""
+        )
         or _format_permanent_address(bgv_payload.get("permanentAddress"))
     )
 
@@ -4391,8 +4402,11 @@ def resolve_statutory_candidate_context(
             or "India"
         )
 
-    age_years = str(extra.get("age") or extra.get("years") or "").strip() or _compute_age_years(
-        dob_raw, joining_date_obj
+    form_age = getattr(onboarding_form, "age", None) if onboarding_form else None
+    age_years = (
+        str(extra.get("age") or extra.get("years") or "").strip()
+        or (str(form_age).strip() if form_age is not None else "")
+        or _compute_age_years(dob_raw, joining_date_obj)
     )
 
     gender_lower = gender_raw.lower()

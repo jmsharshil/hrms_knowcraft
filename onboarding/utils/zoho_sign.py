@@ -2730,19 +2730,20 @@ def _extract_statutory_signature_field_rects(pdf_bytes, doc_type, candidate_name
             for p_idx, page in enumerate(pages):
                 page_w = getattr(page, "width", 612) or 612
                 page_h = getattr(page, "height", 792) or 792
-                right_x = int(page_w - 165)   # ~1.2–1.5" from right
-                bottom_y = int(page_h - 125)  # ~1.7" from bottom
+                right_x = max(320, int(page_w - 155))   # right corner
+                bottom_y = int(page_h - 110)            # default near bottom
                 words = page.extract_words() or []
                 if words:
                     lowest_on_right = max(
-                        (w.get("bottom", 0) for w in words if w.get("x0", 0) > page_w * 0.52),
-                        default=bottom_y + 30,
+                        (w.get("bottom", 0) for w in words if w.get("x1", 0) > right_x - 10),
+                        default=0,
                     )
-                    bottom_y = max(bottom_y, int(lowest_on_right + 22))
+                    if lowest_on_right:
+                        bottom_y = max(bottom_y, int(lowest_on_right + 14))
 
                 rect = {
-                    "x_coord": max(320, right_x),
-                    "y_coord": max(60, min(bottom_y, int(page_h - 75))),
+                    "x_coord": right_x,
+                    "y_coord": max(60, min(bottom_y, int(page_h - 48))),
                     "abs_width": sig_w_right,
                     "abs_height": sig_h_right,
                 }
