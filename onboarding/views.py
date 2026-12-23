@@ -4653,6 +4653,22 @@ def _send_onboarding_form_admin_email(application, form_data, submitted_by, is_u
         f"Onboarding form submitted for {application.candidate_name} "
         f"(Joining: {form_data.get('joining_date', 'N/A')})."
     )
+    event_name = "onboarding_form_submitted"
+
+    if is_update:
+        template = (
+            template
+            .replace("New Onboarding Form Submitted", "Onboarding Form Updated")
+            .replace("Onboarding Form Submitted", "Onboarding Form Updated")
+            .replace("has been submitted", "has been updated")
+            .replace("submitted by", "updated by")
+        )
+        subject = f"Onboarding Form Updated – {application.candidate_name}"
+        body = (
+            f"Onboarding form updated for {application.candidate_name} "
+            f"(Joining: {form_data.get('joining_date', 'N/A')})."
+        )
+        event_name = "onboarding_form_updated"
 
     for email in admin_emails:
         send_email(
@@ -4660,7 +4676,7 @@ def _send_onboarding_form_admin_email(application, form_data, submitted_by, is_u
             subject=subject,
             text=body,
             template=template,
-            event="onboarding_form_submitted",
+            event=event_name,
             email_type="internal",
             candidate=application,
         )
