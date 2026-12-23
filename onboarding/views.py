@@ -1841,6 +1841,12 @@ class SalaryAnnexureViewSet(ModelViewSet):
             remarks="HR reviewed annexure; candidate approval email will be sent. Status unchanged.",
         )
 
+        try:
+            from onboarding.utils.send_annexure import send_preparer_hr_decision_notification
+            send_preparer_hr_decision_notification(annexure, "approved", reviewed_by=request.user)
+        except Exception as notify_exc:
+            logger.warning("Failed to notify preparer of HR approval for annexure %s: %s", annexure.id, notify_exc)
+
         # Generate/refresh portal token and email candidate (personal email pre-DOJ)
         ok, reason, portal_url, _pdf = _dispatch_annexure_to_candidate_portal(
             annexure, acting_user=request.user
@@ -1859,8 +1865,6 @@ class SalaryAnnexureViewSet(ModelViewSet):
             {
                 "message": (
                     "HR review recorded. Annexure status unchanged. "
-                    "Candidate has been emailed a link to approve/reject the annexure. "
-                    "Offer will not be auto-sent; use Offer Letter V2 APIs after candidate approval."
                 ),
                 "annexure_id": str(annexure.id),
                 "status": annexure.status,
@@ -1910,7 +1914,8 @@ class SalaryAnnexureViewSet(ModelViewSet):
         ])
 
         app = annexure.job_application
-        ok,reason = automation_engine(app, app.status, "rejected_annexure")
+        rejection_reason = reason
+        ok, engine_error = automation_engine(app, app.status, "rejected_annexure")
         if ok:
             log_salary_annexure_history(
                 annexure,
@@ -1918,10 +1923,17 @@ class SalaryAnnexureViewSet(ModelViewSet):
                 user=request.user,
                 remarks=annexure.rejection_reason
             )
+            try:
+                from onboarding.utils.send_annexure import send_preparer_hr_decision_notification
+                send_preparer_hr_decision_notification(
+                    annexure, "rejected", reviewed_by=request.user, reason=rejection_reason
+                )
+            except Exception as notify_exc:
+                logger.warning("Failed to notify preparer of HR rejection for annexure %s: %s", annexure.id, notify_exc)
 
             return Response({"message": "Salary annexure rejected"})
         else:
-            return Response({"error": reason})
+            return Response({"error": engine_error})
 
     @action(detail=True, methods=["post"])
     def revise(self, request, pk=None):

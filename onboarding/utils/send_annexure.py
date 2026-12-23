@@ -615,3 +615,85 @@ def send_hr_annexure_decision_email(annexure, decision, reason=""):
     logger.info("Annexure %s notification sent ONLY to generator (%s)", status_word, prepared_by)
     return unique_recipients
 
+
+def send_preparer_hr_decision_notification(annexure, decision, reviewed_by=None, reason=""):
+    """Send a simple email and WhatsApp text to the annexure preparer when HR approves or rejects it."""
+    prepared_by = getattr(annexure, "prepared_by", None)
+    if not prepared_by:
+        logger.warning("No prepared_by user for annexure %s. Skipping HR decision notification.", annexure.id)
+        return
+
+    candidate = annexure.job_application
+    candidate_name = getattr(candidate, "candidate_name", "Candidate") or "Candidate"
+    is_approved = str(decision).lower() in ("approve", "approved")
+    status_word = "Approved" if is_approved else "Rejected"
+    reviewer_name = (
+        (getattr(reviewed_by, "name", None) or "").strip()
+        or (getattr(reviewed_by, "username", None) or "").strip()
+        or "HR"
+    )
+    preparer_name = (
+        (getattr(prepared_by, "name", None) or "").strip()
+        or (getattr(prepared_by, "username", None) or "").strip()
+        or "Team"
+    )
+    clean_reason = (reason or "").strip()
+
+    subject = f"Salary Annexure {status_word} by HR - {candidate_name}"
+    if is_approved:
+        text_body = (
+            f"Hi {preparer_name},\n\n"
+            f"The salary annexure for {candidate_name} has been approved by {reviewer_name}.\n\n"
+            f"Regards,\nKnowcraft HRMS"
+        )
+        html_body = (
+            f"<p>Hi {preparer_name},</p>"
+            f"<p>The salary annexure for <strong>{candidate_name}</strong> has been "
+            f"<strong>approved</strong> by {reviewer_name}.</p>"
+            f"<p>Regards,<br>Knowcraft HRMS</p>"
+        )
+        wa_text = (
+            f"Hi {preparer_name}, the salary annexure for {candidate_name} "
+            f"has been approved by {reviewer_name}."
+        )
+    else:
+        reason_line = clean_reason or "No reason provided"
+        text_body = (
+            f"Hi {preparer_name},\n\n"
+            f"The salary annexure for {candidate_name} has been rejected by {reviewer_name}.\n"
+            f"Reason: {reason_line}\n\n"
+            f"Regards,\nKnowcraft HRMS"
+        )
+        html_body = (
+            f"<p>Hi {preparer_name},</p>"
+            f"<p>The salary annexure for <strong>{candidate_name}</strong> has been "
+            f"<strong>rejected</strong> by {reviewer_name}.</p>"
+            f"<p><strong>Reason:</strong> {reason_line}</p>"
+            f"<p>Regards,<br>Knowcraft HRMS</p>"
+        )
+        wa_text = (
+            f"Hi {preparer_name}, the salary annexure for {candidate_name} "
+            f"has been rejected by {reviewer_name}.\nReason: {reason_line}"
+        )
+
+    preparer_email = (getattr(prepared_by, "email", None) or "").strip()
+    if preparer_email:
+        send_email(
+            subject=subject,
+            text=text_body,
+            to=preparer_email,
+            template=html_body,
+            event=f"annexure_hr_{status_word.lower()}",
+            email_type="internal",
+            candidate=candidate,
+        )
+
+    preparer_phone = (getattr(prepared_by, "phone", None) or "").strip()
+    if preparer_phone:
+        send_text(
+            to=preparer_phone,
+            text=wa_text,
+            candidate=candidate,
+            event=f"annexure_hr_{status_word.lower()}",
+        )
+
