@@ -7373,10 +7373,7 @@ class CandidateAnnexureDecisionAPI(APIView):
         send_hr_annexure_decision_email(annexure, "approve")
         return Response(
             {
-                "message": (
-                    "Salary annexure approved. Status updated. "
-                    "Offer is NOT auto-sent — use Offer Letter V2 APIs to create and send."
-                ),
+                "message": "Salary annexure approved.",
                 "status": annexure.status,
                 "next_actions": ["create_offer_letter_v2", "send_offer_v2"],
             },

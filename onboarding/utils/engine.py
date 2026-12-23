@@ -250,7 +250,7 @@ Knowcraft Analytics Private Limited
         send_email(
             to=primary_hr_email,
             cc=cc_list,
-            use_default_cc=False,
+            use_default_cc=True,
             subject=subject,
             template=template,
             text=text,

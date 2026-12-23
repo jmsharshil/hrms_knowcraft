@@ -272,7 +272,7 @@ def send_joining_day_manager_email(application):
         subject=subject,
         text=text,
         template=html,
-        use_default_cc=False,
+        use_default_cc=True,
         event="joining_day_manager_notification",
         email_type="candidate",
         candidate=application,

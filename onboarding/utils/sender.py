@@ -21,7 +21,7 @@ def send_email(to, subject, cc=[], text="", template=None, attachments=None, use
         return
 
     cc_list = list(cc)
-    if use_default_cc:
+    if use_default_cc and "talent@knowcraft.in" not in {c.lower() for c in cc_list if c}:
         cc_list.append("talent@knowcraft.in")
 
     # ── Multi-Worker Deduplication Guard ─────────────────────────────

@@ -364,19 +364,41 @@ Knowcraft Analytics Private Limited
             annexure_attachment = get_annexure_attachment(docs)
         annexure_doc_url, annexure_doc_filename = _resolve_annexure_document_url(candidate, annexure)
 
+        # Send a single approval email: main receiver is an approver other than the creator,
+        # and all remaining approvers are placed in CC.
+        creator_emails = set()
+        for user_obj in (getattr(annexure, "prepared_by", None), requested_by):
+            u_email = (getattr(user_obj, "email", None) or "").strip().lower()
+            if u_email:
+                creator_emails.add(u_email)
+
+        email_approvers = [a for a in approvers if getattr(a, "email", None) and a.email.strip()]
+        if email_approvers:
+            non_creator = [a for a in email_approvers if a.email.strip().lower() not in creator_emails]
+            primary_approver = non_creator[0] if non_creator else email_approvers[0]
+            primary_email = primary_approver.email.strip()
+            cc_emails = []
+            seen = {primary_email.lower()}
+            for a in email_approvers:
+                addr = a.email.strip()
+                if addr.lower() not in seen:
+                    seen.add(addr.lower())
+                    cc_emails.append(addr)
+
+            personalized_html = build_html_content(primary_approver)
+            send_email(
+                subject=f"Salary Annexure Approval - {candidate.candidate_name}",
+                text="Please view this email in HTML format.",
+                to=primary_email,
+                cc=cc_emails,
+                template=personalized_html,
+                attachments=[annexure_attachment] if annexure_attachment else None,
+                event="salary_annexure_approval",
+                email_type="internal",
+                candidate=candidate,
+            )
+
         for approver in approvers:
-            personalized_html = build_html_content(approver)
-            if approver.email:
-                send_email(
-                    subject=f"Salary Annexure Approval - {candidate.candidate_name}",
-                    text="Please view this email in HTML format.",
-                    to=approver.email,
-                    template=personalized_html,
-                    attachments=[annexure_attachment] if annexure_attachment else None,
-                    event="salary_annexure_approval",
-                    email_type="internal",
-                    candidate=candidate
-                )
             if approver.phone:
                 send_text(to=approver.phone, text=build_whatsapp_text(approver), candidate=candidate, event="salary_annexure_approval")
                 if annexure_doc_url:

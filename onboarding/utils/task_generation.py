@@ -130,7 +130,7 @@ def create_task(app, title, description="", due_date=None, assigned_to=None, tea
                 text=body,
                 template=html_template,
                 cc=cc_recipients,
-                use_default_cc=False,
+                use_default_cc=True,
                 event="onboarding_task_created",
                 email_type="internal",
                 candidate=app,

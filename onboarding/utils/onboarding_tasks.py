@@ -120,7 +120,7 @@ def remind_call_owners_for_missing_materials(now=None, candidate=None):
             event="onboarding_call_material_reminder",
             email_type="internal",
             candidate=call.job_application,
-            use_default_cc=False,
+            use_default_cc=True,
         )
 
 

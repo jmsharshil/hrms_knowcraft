@@ -2335,7 +2335,7 @@ def send_offer_letter_email(candidate):
         to=primary_to or candidate.candidate_email,
         subject=f"Offer Letter - {candidate.candidate_name}",
         cc=offer_cc,
-        use_default_cc=False,
+        use_default_cc=True,
         template=html_rendered,
         text='',
         event="offer_letter_zoho_sent",
