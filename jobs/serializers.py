@@ -808,11 +808,11 @@ class JobApplicationUpdateSerializer(serializers.ModelSerializer):
 
         if any(k in validated_data for k in ('team_manager_name', 'team_manager_email')):
             from onboarding.views import sync_team_manager
-            sync_team_manager(
-                instance,
-                team_manager_name=validated_data.get('team_manager_name'),
-                team_manager_email=validated_data.get('team_manager_email'),
+            team_manager_raw = (
+                validated_data.get('team_manager_email')
+                or validated_data.get('team_manager_name')
             )
+            sync_team_manager(instance, team_manager_raw=team_manager_raw)
             
         return instance
     

@@ -4348,7 +4348,12 @@ def resolve_statutory_candidate_context(
         onboarding_form=onboarding_form,
     )
 
-    pan_number = str(extra.get("pan_number") or getattr(candidate, "pan_number", None) or "").strip()
+    pan_number = str(
+        extra.get("pan_number")
+        or (getattr(onboarding_form, "pan_number", None) if onboarding_form else None)
+        or getattr(candidate, "pan_number", None)
+        or ""
+    ).strip()
     father_name = str(
         extra.get("father_name")
         or bgv_payload.get("fathersName")
@@ -4459,7 +4464,7 @@ def _statutory_base_css():
     return """
     @page {
         size: letter;
-        margin: 0.90in 0.85in 1.05in 0.85in;
+        margin: 0.90in 0.85in 1.55in 0.85in;
     }
     body {
         font-family: "Times New Roman", Times, Georgia, serif;
