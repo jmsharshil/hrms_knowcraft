@@ -777,6 +777,23 @@ def run_onboarding_check_for_candidate(app):
                 app.is_joining_day_manager_email_sent = True
                 app.save(update_fields=['is_joining_day_manager_email_sent'])
 
+        # ── DOJ 0 — Day 0 candidate welcome (photo + work email; CC k-all@knowcraft.in) ──
+        try:
+            from onboarding.models import EmailLog
+            already_sent = EmailLog.objects.filter(
+                candidate=app,
+                subject__icontains="Welcome Aboard",
+                status__in=["sent", "skipped"],
+            ).exists()
+        except Exception:
+            already_sent = False
+        if not already_sent:
+            logger.info(f"[ADMIN ACTION] DOJ 0 for {app.candidate_name}. Sending Day 0 candidate welcome email.")
+            try:
+                send_day0_candidate_welcome_email(app, cc=["k-all@knowcraft.in"])
+            except Exception as e:
+                logger.exception(f"[ADMIN ACTION] Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
+
         app.is_doj_0_triggered = True
         app.save(update_fields=['is_doj_0_triggered'])
 
