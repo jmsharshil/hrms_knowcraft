@@ -345,6 +345,7 @@ SESSION_COOKIE_SECURE = True   # Only valid if using HTTPS
 
 WASENDER_API_BASE = os.getenv("WASENDER_API_BASE", "https://www.wasenderapi.com")
 WASENDER_API_KEY = os.getenv("WASENDER_API_KEY")
+WASENDER_PERSONAL_ACCESS_TOKEN = os.getenv("WASENDER_PERSONAL_ACCESS_TOKEN")
 WASENDER_WEBHOOK_SECRET = os.getenv("WASENDER_WEBHOOK_SECRET")
 WASENDER_SESSION_ID = os.getenv("WASENDER_SESSION_ID")
 WASENDER_MONITORING_ENABLED = os.getenv("WASENDER_MONITORING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -402,3 +403,10 @@ ONGRID_CONSENT_TEXT = """The Individual does not and will not have any objection
 
 # Audit Log Blob Container
 AUDIT_LOG_CONTAINER = os.environ.get("AUDIT_LOG_CONTAINER", "auditlogs")
+
+#LMS Auth Token & Base URL
+LMS_BASE_URL = os.environ.get(
+    "LMS_BASE_URL",
+    "https://lmsknowcraft-atc7dfbkedbrhac4.centralindia-01.azurewebsites.net",
+).rstrip("/")
+LMS_AUTH_TOKEN = os.environ.get("LMS_AUTH_TOKEN","test-token")
