@@ -380,6 +380,8 @@ class SalaryAnnexure(models.Model):
     department = models.CharField(max_length=255, blank=True, null=True)
     grade = models.CharField(max_length=10, blank=True, null=True)
     pf_mode = models.CharField(max_length=30, blank=True, null=True)
+    variable_bonus_rate = models.CharField(max_length=50, blank=True, null=True)
+    is_custom_bonus_rate = models.BooleanField(default=False)
     effective_from = models.DateField()
 
     gross_monthly = models.DecimalField(max_digits=12, decimal_places=2)

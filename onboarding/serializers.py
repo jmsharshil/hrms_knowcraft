@@ -96,7 +96,7 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         model = SalaryAnnexure
         fields = [
             "annexure_id","job_application","designation","department","grade","pf_mode",
-            "bonus_rate","custom_bonus_rate","bonus_rate_percent","effective_from","gross_monthly",
+            "bonus_rate","custom_bonus_rate","bonus_rate_percent","variable_bonus_rate","is_custom_bonus_rate","effective_from","gross_monthly",
             "ctc_annual","net_monthly","notes","custom_annexure_notes","effective_notes","status","revision_count",
             "candidate_portal_token","candidate_portal_sent_at","candidate_responded_at","portal_url","rejection_reason",
             "components","created_at","updated_at","candidate_id","components",
@@ -190,9 +190,18 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
 
         # ctc_monthly & bonus rate override fields are computed/input-only (not on model)
         validated_data.pop("ctc_monthly", None)
-        validated_data.pop("bonus_rate", None)
-        validated_data.pop("custom_bonus_rate", None)
-        validated_data.pop("bonus_rate_percent", None)
+        b_rate = validated_data.pop("bonus_rate", None)
+        cb_rate = validated_data.pop("custom_bonus_rate", None)
+        bp_rate = validated_data.pop("bonus_rate_percent", None)
+        if not validated_data.get("variable_bonus_rate"):
+            passed_bonus = next(
+                (str(v).strip() for v in (cb_rate, bp_rate, b_rate) if v is not None and str(v).strip() != ""),
+                None,
+            )
+            if passed_bonus is not None:
+                validated_data["variable_bonus_rate"] = passed_bonus
+        if "is_custom_bonus_rate" not in validated_data and cb_rate is not None and str(cb_rate).strip() != "":
+            validated_data["is_custom_bonus_rate"] = True
 
         if not validated_data.get("grade") and validated_data.get("ctc_annual") is not None:
             validated_data["grade"] = resolve_grade_from_ctc(validated_data["ctc_annual"])
@@ -238,9 +247,17 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
 
         # ctc_monthly & bonus rate override fields are computed/input-only (not on model)
         validated_data.pop("ctc_monthly", None)
-        validated_data.pop("bonus_rate", None)
-        validated_data.pop("custom_bonus_rate", None)
-        validated_data.pop("bonus_rate_percent", None)
+        b_rate = validated_data.pop("bonus_rate", None)
+        cb_rate = validated_data.pop("custom_bonus_rate", None)
+        bp_rate = validated_data.pop("bonus_rate_percent", None)
+        passed_bonus = next(
+            (str(v).strip() for v in (cb_rate, bp_rate, b_rate) if v is not None and str(v).strip() != ""),
+            None,
+        )
+        if passed_bonus is not None and not validated_data.get("variable_bonus_rate"):
+            validated_data["variable_bonus_rate"] = passed_bonus
+        if "is_custom_bonus_rate" not in validated_data and cb_rate is not None and str(cb_rate).strip() != "":
+            validated_data["is_custom_bonus_rate"] = True
 
         # update annexure fields
         for attr, value in validated_data.items():
