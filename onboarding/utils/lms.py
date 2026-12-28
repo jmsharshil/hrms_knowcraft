@@ -87,6 +87,13 @@ def create_lms_user(application) -> bool:
     Returns True on success (2xx) or if the user already exists (409),
     False otherwise. Never raises so callers won't block other Day 0 tasks.
     """
+    if getattr(settings, "ONBOARDING_DEBUG_MINUTES", False):
+        logger.info(
+            "ONBOARDING_DEBUG_MINUTES is enabled. Skipping LMS user creation API call for %s.",
+            getattr(application, "candidate_name", application.pk),
+        )
+        return True
+
     token = (getattr(settings, "LMS_AUTH_TOKEN", None) or "").strip()
     if not token:
         logger.warning(
