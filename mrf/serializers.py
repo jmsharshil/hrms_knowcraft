@@ -22,7 +22,7 @@ class DesignationSerializer(serializers.ModelSerializer):
                 "key_responsibility","required_qualifications","skills_competencies",
                 "salary_range","department","expirience"
                 ]
-        read_only_fields = ['id','code', 'expirience','created_at', 'updated_at']
+        read_only_fields = ['id','code','created_at', 'updated_at']
 
     def create(self, validated_data):
         user = self.context['request'].user
