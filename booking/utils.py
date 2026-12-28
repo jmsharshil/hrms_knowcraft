@@ -84,11 +84,11 @@ def create_teams_meeting(organizer_email, attendee_emails, start_dt, end_dt, sub
     data = {
         "subject": subject,
         "start": {
-            "dateTime": start_dt.isoformat(),
+            "dateTime": start_dt.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),
             "timeZone": "Asia/Kolkata"
         },
         "end": {
-            "dateTime": end_dt.isoformat(),
+            "dateTime": end_dt.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),
             "timeZone": "Asia/Kolkata"
         },
         "attendees": attendees,
@@ -198,13 +198,13 @@ def update_teams_meeting(organizer_email, event_id, start_dt=None, end_dt=None, 
 
     if start_dt:
         data["start"] = {
-            "dateTime": start_dt.isoformat(),
+            "dateTime": start_dt.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),
             "timeZone": "Asia/Kolkata"
         }
 
     if end_dt:
         data["end"] = {
-            "dateTime": end_dt.isoformat(),
+            "dateTime": end_dt.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S"),
             "timeZone": "Asia/Kolkata"
         }
 

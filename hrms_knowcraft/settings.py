@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     'bgv',
     'auditlog',
     'scheduler',
+    'wasender',
 ]
 
 MIDDLEWARE = [
@@ -344,7 +345,14 @@ SESSION_COOKIE_SECURE = True   # Only valid if using HTTPS
 
 WASENDER_API_BASE = os.getenv("WASENDER_API_BASE", "https://www.wasenderapi.com")
 WASENDER_API_KEY = os.getenv("WASENDER_API_KEY")
+WASENDER_PERSONAL_ACCESS_TOKEN = os.getenv("WASENDER_PERSONAL_ACCESS_TOKEN")
 WASENDER_WEBHOOK_SECRET = os.getenv("WASENDER_WEBHOOK_SECRET")
+WASENDER_SESSION_ID = os.getenv("WASENDER_SESSION_ID")
+WASENDER_MONITORING_ENABLED = os.getenv("WASENDER_MONITORING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+WASENDER_ALERT_EMAILS = [e.strip() for e in os.getenv("WASENDER_ALERT_EMAILS", "").split(",") if e.strip()]
+WASENDER_PUBLIC_BASE_URL = os.getenv("WASENDER_PUBLIC_BASE_URL", "").rstrip("/") or BACKEND_URL
+WASENDER_RECONNECT_TOKEN_EXPIRY = int(os.getenv("WASENDER_RECONNECT_TOKEN_EXPIRY", "86400"))
+WASENDER_HEALTH_CHECK_INTERVAL = int(os.getenv("WASENDER_HEALTH_CHECK_INTERVAL", "180"))
 
 OPENSIGN_API_BASE_URL = os.getenv("OPENSIGN_API_BASE_URL")
 OPENSIGN_API_TOKEN = os.getenv("OPENSIGN_API_TOKEN")
@@ -354,7 +362,8 @@ ZOHO_CLIENT_ID = os.getenv("ZOHO_CLIENT_ID")
 ZOHO_CLIENT_SECRET = os.getenv("ZOHO_CLIENT_SECRET")
 ZOHO_UNDERTAKING_TEMPLATE_ID = os.getenv("ZOHO_UNDERTAKING_TEMPLATE_ID","1890000001886084")
 ZOHO_SALARY_ANNEXURE_TEMPLATE_ID = os.getenv("ZOHO_SALARY_ANNEXURE_TEMPLATE_ID", "")
-ZOHO_OFFER_LETTER_TEMPLATE_ID = os.getenv("ZOHO_OFFER_LETTER_TEMPLATE_ID", "")
+ZOHO_OFFER_LETTER_TEMPLATE_ID = os.getenv("ZOHO_OFFER_LETTER_TEMPLATE_ID", "1890000002163380")
+ZOHO_OFFER_LETTER_US_TEMPLATE_ID = os.getenv("ZOHO_OFFER_LETTER_US_TEMPLATE_ID", "1890000002164142")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 ENDPOINT_URL = os.getenv("ENDPOINT_URL")
@@ -394,3 +403,13 @@ ONGRID_CONSENT_TEXT = """The Individual does not and will not have any objection
 
 # Audit Log Blob Container
 AUDIT_LOG_CONTAINER = os.environ.get("AUDIT_LOG_CONTAINER", "auditlogs")
+
+#LMS Auth Token & Base URL
+LMS_BASE_URL = os.environ.get(
+    "LMS_BASE_URL",
+    "https://lmsknowcraft-atc7dfbkedbrhac4.centralindia-01.azurewebsites.net",
+).rstrip("/")
+LMS_AUTH_TOKEN = os.environ.get("LMS_AUTH_TOKEN","test-token")
+
+# Temporarily pause automatic e-sign document dispatch to Zoho Sign
+AUTO_SEND_ESIGN_TO_ZOHO = os.environ.get("AUTO_SEND_ESIGN_TO_ZOHO", "false").strip().lower() in {"1", "true", "yes", "on"}

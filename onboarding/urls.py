@@ -15,6 +15,10 @@ from .views import (
     # [V2 WORKFLOW] Auto-generation and preview APIs
     GenerateSalaryAnnexureV2API, GenerateOfferLetterV2API,
     PreviewSalaryAnnexureV2PDFAPI, PreviewOfferLetterV2PDFAPI,
+    SendStatutoryEsignV2API, PreviewStatutoryDocumentV2PDFAPI,
+    CalculateAnnexureFromCTCApi,
+    CandidateAnnexurePortalAPI, CandidateAnnexurePortalPDFAPI, CandidateAnnexureDecisionAPI,
+    OfferLetterDraftAPI, OfferDocumentViewSet,
 )
 from .utils.opensign import opensign_webhook
 from .utils.zoho_sign import zoho_sign_webhook
@@ -23,6 +27,7 @@ from .views import send_offer_letter_view, bulk_send_offers, docusign_webhook
 router = DefaultRouter()
 router.register(r"salary-annexures", SalaryAnnexureViewSet, basename="salary-annexure")
 router.register(r"salary-annexure-history", SalaryAnnexureHistoryViewSet, basename="salary-annexure-history")
+router.register(r"offer-letters", OfferDocumentViewSet, basename="offer-letters")
 router.register(r"email-logs", EmailLogViewSet, basename="email-logs")
 router.register(r"whatsapp-logs", WhatsAppLogViewSet, basename="whatsapp-logs")
 router.register(r"task-lists", OnboardingTaskListViewSet, basename="onboarding-task-lists")
@@ -52,8 +57,15 @@ urlpatterns = [
     # [V2 WORKFLOW] Auto-generation and preview routes
     path('application/<str:id>/generate-salary-annexure/', GenerateSalaryAnnexureV2API.as_view(), name='generate-salary-annexure-v2'),
     path('application/<str:id>/generate-offer-letter/', GenerateOfferLetterV2API.as_view(), name='generate-offer-letter-v2'),
+    path('application/<str:id>/offer-letter/draft/', OfferLetterDraftAPI.as_view(), name='offer-letter-draft'),
+    path('application/calculate-annexure/', CalculateAnnexureFromCTCApi.as_view(), name='calculate-annexure-from-ctc'),
+    path('candidate-annexure/<str:token>/', CandidateAnnexurePortalAPI.as_view(), name='candidate-annexure-portal'),
+    path('candidate-annexure/<str:token>/pdf/', CandidateAnnexurePortalPDFAPI.as_view(), name='candidate-annexure-portal-pdf'),
+    path('candidate-annexure/<str:token>/decision/', CandidateAnnexureDecisionAPI.as_view(), name='candidate-annexure-decision'),
     path('application/<str:id>/salary-annexure/preview/', PreviewSalaryAnnexureV2PDFAPI.as_view(), name='preview-salary-annexure-v2'),
     path('application/<str:id>/offer-letter/preview/', PreviewOfferLetterV2PDFAPI.as_view(), name='preview-offer-letter-v2'),
+    path('application/<str:id>/send-statutory-esign/', SendStatutoryEsignV2API.as_view(), name='send-statutory-esign-v2'),
+    path('application/<str:id>/statutory-esign/<str:doc_type>/preview/', PreviewStatutoryDocumentV2PDFAPI.as_view(), name='preview-statutory-esign-v2'),
     path('application/<str:id>/initiate-onboarding/', InitiateOnboardingAPI.as_view(), name='initiate-onboarding'),
     path('application/<str:id>/resolve-escalation/', ResolveEscalationAPI.as_view(), name='resolve-escalation'),
     path('application/<str:id>/assign-buddy/', AssignBuddyAPI.as_view(), name='assign-buddy'),

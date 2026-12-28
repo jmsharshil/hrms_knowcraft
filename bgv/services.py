@@ -922,9 +922,17 @@ def send_notification_for_bgv(candidate, is_reminder=False):
     # Send directly to candidate
     try:
         if candidate.candidate_email:
+            from onboarding.utils.cc_rules import normalize_single_recipient_and_cc
+
+            primary_cand_email, cand_cc = normalize_single_recipient_and_cc(
+                candidate.candidate_email,
+                always_cc_hr=True,
+            )
             send_email(
-                to=candidate.candidate_email, 
-                subject=email_subject, 
+                to=primary_cand_email or candidate.candidate_email,
+                cc=cand_cc,
+                use_default_cc=False,
+                subject=email_subject,
                 text=email_text,
                 template=html_template,
                 event="bgv_initiation",

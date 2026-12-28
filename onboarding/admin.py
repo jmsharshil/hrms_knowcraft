@@ -338,6 +338,13 @@ class OnboardingFormAdmin(admin.ModelAdmin):
         ('Communication', {
             'fields': ('subject', 'emails_to_notify', 'description', 'custom_notes')
         }),
+        ('E-Sign Pre-Flight Details', {
+            'fields': (
+                'gender', 'permanent_address_aadhar', 'pan_number',
+                'father_name', 'age',
+                'notice_period_probation', 'notice_period_confirmation',
+            )
+        }),
     )
 
     def get_candidate_name(self, obj):
@@ -413,6 +420,9 @@ class OnboardingCallAdmin(admin.ModelAdmin):
         }),
         ('Teams Meeting', {
             'fields': ('meeting_id', 'meeting_link')
+        }),
+        ('Attendees & Notes', {
+            'fields': ('attendee_emails', 'mom_notes', 'transcript_file')
         }),
     )
 

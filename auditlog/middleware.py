@@ -22,6 +22,9 @@ EXCLUDED_PATH_PREFIXES = (
     "/api/accounts/set-pin/",
 )
 
+# New V2 candidate annexure endpoints must be tagged with proper target
+CANDIDATE_ANNEXURE_PATHS = ("/candidate-annexure/",)
+
 # HTTP method → action mapping
 METHOD_ACTION_MAP = {
     "GET": "READ",
@@ -58,14 +61,41 @@ def _sanitise_body(raw_body: str, max_len: int = 4000) -> str:
 
 
 def _determine_action(method: str, path: str, status_code: int) -> str:
-    """Determine the action type, with special cases for login/logout."""
+    """Determine the action type, with special cases for login/logout and candidate approval."""
     if "/login/" in path:
         return "LOGIN"
     if "/logout/" in path:
         return "LOGOUT"
+    # New V2 candidate annexure decision flow uses dedicated action
+    if "/candidate-annexure/" in path and "/decision/" in path and method in ("POST", "PATCH"):
+        return "CANDIDATE_APPROVAL"
     if method == "POST" and status_code in (200, 201):
         return "CREATE"
     return METHOD_ACTION_MAP.get(method, "OTHER")
+
+
+def _determine_target(path: str, method: str = "", status_code: int = 0) -> tuple[str, str, str]:
+    """
+    Return (target_model, target_id, action_override).
+    For all /candidate-annexure/<token>/* paths we tag with CandidateAnnexureDecision
+    and extract the token as target_id. Decision POST/PATCH uses CANDIDATE_APPROVAL.
+    """
+    if any(p in path for p in CANDIDATE_ANNEXURE_PATHS):
+        import re
+        # Extract token from e.g. /api/onboarding/candidate-annexure/abc123/decision/
+        token_match = re.search(r"/candidate-annexure/([^/]+)", path)
+        token = token_match.group(1) if token_match else ""
+        model = "onboarding.CandidateAnnexureDecision"
+        action_override = "CANDIDATE_APPROVAL" if "/decision/" in path and method in ("POST", "PATCH") else ""
+        return model, token, action_override
+
+    # Existing patterns (add more as needed)
+    if "salary-annexure" in path.lower():
+        return "onboarding.SalaryAnnexure", "", ""
+    if "jobapplication" in path.lower() or "application/" in path:
+        return "onboarding.JobApplication", "", ""
+
+    return "", "", ""
 
 
 class AuditLogMiddleware:
@@ -140,8 +170,11 @@ class AuditLogMiddleware:
         # Resolve company
         company = getattr(user, "company", None) if user else None
 
-        # Determine action
+        # Determine action and target
         action = _determine_action(method, path, status_code)
+        target_model, target_id, action_override = _determine_target(path, method, status_code)
+        if action_override:
+            action = action_override
 
         # Endpoint name (DRF sets this on the view)
         endpoint_name = ""
@@ -212,11 +245,11 @@ class AuditLogMiddleware:
                 response_summary=response_summary,
                 ip_address=ip_address,
                 user_agent=user_agent,
-                target_model="",
-                target_id="",
+                target_model=target_model,
+                target_id=target_id,
                 timestamp=timezone.now(),
             )
-            
+
             # Also upload to blob storage immediately as fallback
             # This ensures logs are saved even if background task doesn't run
             try:

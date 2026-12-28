@@ -216,6 +216,27 @@ class JobApplicationAdmin(admin.ModelAdmin):
                 'notes', 'created_at', 'updated_at'
             )
         }),
+        # ── 10. Onboarding Tracking & Rejection ───────────────────
+        ('Onboarding Tracking & Rejection', {
+            'classes': ('collapse',),
+            'fields': (
+                'crafter_id', 'it_ticket_closed',
+                'rejected_by', 'rejected_at',
+                'is_doj_minus_15_triggered', 'is_doj_minus_7_triggered',
+                'is_doj_minus_2_triggered', 'is_doj_0_triggered',
+                'is_joining_day_manager_email_sent',
+                'is_esign_packet_generated', 'is_esign_reminder_sent',
+                'is_post_welcome_docs_sent', 'is_hr_handbook_sent',
+                'is_culture_values_sent', 'is_posh_policy_sent',
+                'is_chatbot_manual_sent', 'is_kai_mascot_sent',
+                'is_d5_verification_sent', 'is_d5_verification_completed',
+                'is_undertaking_signoff_sent', 'is_undertaking_signoff_completed',
+                'is_doj_7_triggered', 'is_d30_survey_sent',
+                'is_doj_45_triggered', 'd45_reminder_count', 'is_d45_call_escalated',
+                'is_d90_survey_sent', 'is_d90_survey_filled',
+                'd90_reminder_count', 'is_d90_call_escalated',
+            )
+        }),
     )
 
     def get_queryset(self, request):

@@ -146,11 +146,16 @@ View Details on Portal
 
         # Lazy import to avoid circular import at module level
         from onboarding.utils.sender import send_email, send_text
+        from onboarding.utils.cc_rules import normalize_single_recipient_and_cc
 
-        for hr in hr_users:
+        hr_emails = [getattr(hr, "email", None) for hr in hr_users if getattr(hr, "email", None)]
+        primary_hr_email, hr_cc = normalize_single_recipient_and_cc(hr_emails, always_cc_hr=True)
+        if primary_hr_email:
             try:
                 send_email(
-                    to=hr.email,
+                    to=primary_hr_email,
+                    cc=hr_cc,
+                    use_default_cc=False,
                     subject=subject,
                     text=plain_text,
                     template=html_template,
@@ -158,14 +163,16 @@ View Details on Portal
                     email_type="internal"
                 )
                 logger.info(
-                    "BGV status email sent to HR %s (%s) for candidate %s",
-                    hr.name, hr.email, candidate_name,
+                    "BGV status email sent to HR %s (CC: %s) for candidate %s",
+                    primary_hr_email, hr_cc, candidate_name,
                 )
             except Exception:
                 logger.exception(
-                    "Failed to send BGV email to HR %s (%s)",
-                    hr.name, hr.email,
+                    "Failed to send BGV email to HR %s",
+                    primary_hr_email,
                 )
+
+        for hr in hr_users:
 
             if getattr(hr, "phone", None):
                 try:

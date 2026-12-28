@@ -17,6 +17,7 @@ class AuditLog(models.Model):
         ("DELETE", "Delete"),
         ("LOGIN", "Login"),
         ("LOGOUT", "Logout"),
+        ("CANDIDATE_APPROVAL", "Candidate Approval"),
         ("OTHER", "Other"),
     ]
 
@@ -39,7 +40,7 @@ class AuditLog(models.Model):
     )
 
     # Action details
-    action = models.CharField(max_length=10, choices=ACTION_CHOICES, default="OTHER")
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES, default="OTHER")
     method = models.CharField(max_length=10, help_text="HTTP method (GET, POST, etc.)")
     path = models.TextField(help_text="Full request path")
     endpoint_name = models.CharField(max_length=255, blank=True, default="", help_text="DRF view name if available")

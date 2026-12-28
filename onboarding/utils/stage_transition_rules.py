@@ -28,21 +28,21 @@ ALLOWED_TRANSITIONS = {
     "review_docs": ["docs_approved", "docs_incomplete","docs_unclear", "backed_out", "rejected"],
     "docs_incomplete": ["docs_pending","docs_approved", "backed_out", "rejected"],  # reupload
     "docs_unclear": ["docs_pending","docs_approved", "backed_out", "rejected"],  # reupload
-    "docs_approved": ["salary_annexure_prep","offer_pending","salary_annexure_review","offer_sent", "backed_out"],
+    "docs_approved": ["salary_annexure_prep","offer_pending","salary_annexure_review","approved_annexure","offer_sent", "backed_out"],
     # HR prepares salary annexure
-    "salary_annexure_prep": ["salary_annexure_review","offer_sent", "backed_out"],
-    "salary_annexure_review":["approved_annexure","rejected_annexure", "backed_out"],
-    "rejected_annexure":["salary_annexure_prep"],
+    "salary_annexure_prep": ["salary_annexure_review","approved_annexure","offer_pending","offer_sent", "backed_out"],
+    "salary_annexure_review":["salary_annexure_prep","approved_annexure","rejected_annexure","offer_pending","offer_sent", "backed_out"],
+    "rejected_annexure":["salary_annexure_prep","salary_annexure_review","approved_annexure","offer_pending","offer_sent", "backed_out"],
     # HR head approves salary annexure
     # If rejected → back to salary_annexure_preparation
-    "approved_annexure": ["offer_pending","offer_sent", "backed_out"],
-    "offer_pending": ["offer_sent", "backed_out"],
-    "offer_sent": ["offer_accepted", "offer_rejected", "backed_out"],
-    # AFTER OFFER ACCEPTANCE
-    "offer_accepted": ["joining_pending", "backed_out"],
+    "approved_annexure": ["offer_pending","offer_sent","salary_annexure_prep","salary_annexure_review", "backed_out"],
+    "offer_pending": ["offer_sent","approved_annexure","salary_annexure_prep","salary_annexure_review", "backed_out"],
+    "offer_sent": ["offer_accepted", "offer_rejected", "offer_pending", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
+    # AFTER OFFER ACCEPTANCE (allow full salary annexure revision until candidate joins)
+    "offer_accepted": ["joining_pending", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
     # JOINING
-    "joining_pending": ["joined","rejected","joining_poned", "backed_out"],
-    "joining_poned":["joined","joining_pending","rejected", "backed_out"],
+    "joining_pending": ["joined", "rejected", "joining_poned", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
+    "joining_poned": ["joined", "joining_pending", "rejected", "salary_annexure_prep", "salary_annexure_review", "backed_out"],
     # TERMINAL
     "duplicate_rejected": ["shortlisted"],
     "interview_rejected_1": ["interview_next_2","selected"],

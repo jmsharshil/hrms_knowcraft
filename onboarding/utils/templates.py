@@ -797,48 +797,93 @@ HTML_TEMPLATES = {
 """
     ,
     "welcome_wfo": f"""
-    <html>
-    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
-        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Welcome to Knowcraft!</title>
+    </head>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
+        <table role="presentation" align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background-color:#f4f4f7;border-collapse:collapse;">
             <tr>
-                <td align="center" style="padding:30px 15px;">
-                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                <td align="center" style="padding:28px 14px;">
+                    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;border-collapse:collapse;">
                         <tr>
-                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
-                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            <td align="center" style="padding:32px 30px 22px 30px;background-color:#ffffff;">
+                                <img src="https://hrmsknowcraftstorage.blob.core.windows.net/media/static/Knowcraft-Analytics.png" alt="Knowcraft Analytics" width="250" style="width:250px;max-width:100%;height:auto;display:block;margin:0 auto;border:0;outline:none;text-decoration:none;">
                             </td>
                         </tr>
-                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
                         <tr>
-                            <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;line-height:1.6;">
-                                <p style="margin:0 0 16px 0;font-size:18px;font-weight:600;color:#1f2937;">Hi {{candidate.candidate_name}},</p>
-                                <p style="margin:0 0 16px 0;">Welcome to Knowcraft Analytics! We are delighted to have you join our team and look forward to the knowledge, skills, and enthusiasm you will bring to the organization.</p>
-                                <p style="margin:0 0 20px 0;">As you begin your journey with us, we would like to share a few important details regarding your onboarding and work-from-office arrangement:</p>
-                                
-                                <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:0 0 25px 0;padding:20px;">
+                            <td style="padding:0 36px;">
+                                <div style="height:2px;line-height:2px;background-color:#0b3a4a;font-size:1px;">&nbsp;</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding:30px 36px 36px 36px;color:#333333;font-size:15px;line-height:1.65;">
+                                <p style="margin:0 0 16px 0;font-size:16px;color:#1f2937;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 22px 0;">Welcome to <strong>Knowcraft</strong>! We&#8217;re excited to have you join our team and look forward to the energy, ideas, and perspective you&#8217;ll bring with you. Your journey with us begins at our {{office_city}} office &mdash; and we&#8217;re here to make your first day comfortable, engaging, and meaningful.</p>
+
+                                <h3 style="margin:22px 0 10px 0;font-size:16px;font-weight:700;color:#1f2937;">Joining Details</h3>
+                                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #0b3a4a;border-radius:6px;margin:0 0 22px 0;">
                                     <tr>
-                                        <td>
-                                            <ul style="margin:0;padding:0 0 0 20px;color:#334155;font-size:15px;line-height:1.8;">
-                                                <li style="margin-bottom:8px;"><strong>Reporting Date:</strong> {{candidate.joining_date}}</li>
-                                                <li style="margin-bottom:8px;"><strong>Reporting Time:</strong> {{reporting_time}}</li>
-                                                <li style="margin-bottom:8px;"><strong>Office Address:</strong> {{office_address}}</li>
-                                                <li style="margin-bottom:0;"><strong>Contact Person for Assistance:</strong> {{hr_contact_details}}</li>
+                                        <td style="padding:14px 18px;">
+                                            <ul style="margin:0;padding:0 0 0 18px;color:#334155;font-size:14.5px;line-height:1.75;">
+                                                <li style="margin-bottom:6px;"><strong>Location:</strong> {{office_address}}</li>
+                                                <li style="margin-bottom:6px;"><strong>DOJ:</strong> {{formatted_doj}}</li>
+                                                <li style="margin-bottom:6px;"><strong>Reporting Time:</strong> {{reporting_time}}</li>
+                                                <li style="margin-bottom:0;"><strong>Point of Contact:</strong> {{hr_contact_details}}</li>
                                             </ul>
                                         </td>
                                     </tr>
                                 </table>
 
-                                <p style="margin:0 0 16px 0;">We encourage you to make the most of this exciting new chapter, connect with your colleagues, and immerse yourself in our culture and values.</p>
-                                <p style="margin:0 0 24px 0;">Once again, welcome to the Knowcraft family. We wish you a successful and rewarding journey ahead.</p>
-                                <br>
-                                <p style="margin:20px 0 4px 0;color:#555555;">Warm Regards,</p>
-                                <p style="margin:0;font-weight:700;color:#1f2937;">Team HR</p>
-                                <p style="margin:4px 0 0 0;color:#555555;font-size:14px;font-weight:600;">Knowcraft Analytics Private Limited.</p>
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">Life at Knowcraft &ndash; What We Value</h3>
+                                <p style="margin:0 0 8px 0;">At Knowcraft, our culture is built on:</p>
+                                <ul style="margin:0 0 14px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;"><strong>Ownership &amp; Accountability</strong> &ndash; We trust you to take charge of your work</li>
+                                    <li style="margin-bottom:4px;"><strong>Continuous Learning</strong> &ndash; Curiosity and growth are part of our everyday</li>
+                                    <li style="margin-bottom:4px;"><strong>Collaboration</strong> &ndash; Great ideas come from working together</li>
+                                    <li style="margin-bottom:0;"><strong>Integrity &amp; Respect</strong> &ndash; We value transparency and people-first thinking</li>
+                                </ul>
+                                <p style="margin:0 0 22px 0;">We believe in creating an environment where you can <strong>learn, contribute, and thrive.</strong></p>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">What to Expect on Your First Day</h3>
+                                <p style="margin:0 0 8px 0;">Your first day is all about getting you settled in:</p>
+                                <ul style="margin:0 0 12px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;">A warm welcome and introduction to the team</li>
+                                    <li style="margin-bottom:4px;">A quick walkthrough of our company, processes, and tools</li>
+                                    <li style="margin-bottom:4px;">Assistance with documentation and formalities</li>
+                                    <li style="margin-bottom:4px;">Setting up your workspace and systems</li>
+                                    <li style="margin-bottom:0;">An overview of your role and initial expectations</li>
+                                </ul>
+                                <p style="margin:0 0 22px 0;">Don&#8217;t worry &mdash; you won&#8217;t be expected to know everything on day one. We&#8217;re here to support you every step of the way.</p>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">A Few Friendly Tips</h3>
+                                <ul style="margin:0 0 22px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;">Come with an open mind and questions &mdash; curiosity is always welcome</li>
+                                    <li style="margin-bottom:4px;">Take your time to absorb the new environment</li>
+                                    <li style="margin-bottom:0;">Don&#8217;t hesitate to reach out &mdash; everyone here is happy to help</li>
+                                </ul>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">A Thought to Start With</h3>
+                                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 22px 0;background-color:#f3f7f8;border-left:3px solid #0b3a4a;">
+                                    <tr>
+                                        <td style="padding:12px 16px;font-size:15px;color:#123d4b;font-style:italic;line-height:1.6;">
+                                            &#8220;Great journeys begin with a single step &mdash; and we&#8217;re glad you&#8217;re taking that step with us.&#8221;
+                                        </td>
+                                    </tr>
+                                </table>
+
+                                <p style="margin:0 0 14px 0;">If you have any questions before your joining day, feel free to reach out. We&#8217;re happy to assist.</p>
+                                <p style="margin:0 0 24px 0;">Looking forward to meeting you and kicking off this exciting journey together!</p>
+
+                                <p style="margin:20px 0 4px 0;color:#333333;">Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">{{hr_signoff_name}}</p>
                             </td>
                         </tr>
                         <tr>
-                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
-                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            <td style="background:#f8fafc;padding:16px 36px;text-align:center;font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                &copy; 2026 Knowcraft Analytics Private Limited &bull; Confidential
                             </td>
                         </tr>
                     </table>
@@ -850,49 +895,93 @@ HTML_TEMPLATES = {
 """
     ,
     "welcome_wfh": f"""
-    <html>
-    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
-        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Welcome to Knowcraft!</title>
+    </head>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
+        <table role="presentation" align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background-color:#f4f4f7;border-collapse:collapse;">
             <tr>
-                <td align="center" style="padding:30px 15px;">
-                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                <td align="center" style="padding:28px 14px;">
+                    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;border-collapse:collapse;">
                         <tr>
-                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
-                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            <td align="center" style="padding:32px 30px 22px 30px;background-color:#ffffff;">
+                                <img src="https://hrmsknowcraftstorage.blob.core.windows.net/media/static/Knowcraft-Analytics.png" alt="Knowcraft Analytics" width="250" style="width:250px;max-width:100%;height:auto;display:block;margin:0 auto;border:0;outline:none;text-decoration:none;">
                             </td>
                         </tr>
-                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
                         <tr>
-                            <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;line-height:1.6;">
-                                <p style="margin:0 0 16px 0;font-size:18px;font-weight:600;color:#1f2937;">Hi {{candidate.candidate_name}},</p>
-                                <p style="margin:0 0 16px 0;">A very warm welcome to <strong>Knowcraft Analytics!</strong></p>
-                                <p style="margin:0 0 20px 0;">We are excited to have you join our team and look forward to supporting you as you begin your journey with us in a remote work setup.</p>
-                                <p style="margin:0 0 16px 0;">To help you get started smoothly, please find below some key details:</p>
-                                
-                                <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:0 0 25px 0;padding:20px;">
+                            <td style="padding:0 36px;">
+                                <div style="height:2px;line-height:2px;background-color:#0b3a4a;font-size:1px;">&nbsp;</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="padding:30px 36px 36px 36px;color:#333333;font-size:15px;line-height:1.65;">
+                                <p style="margin:0 0 16px 0;font-size:16px;color:#1f2937;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 22px 0;">Welcome to <strong>Knowcraft</strong>! We&#8217;re excited to have you join our team and look forward to the energy, ideas, and perspective you&#8217;ll bring with you. Your journey with us begins in a remote work setup &mdash; and we&#8217;re here to make your first day comfortable, engaging, and meaningful.</p>
+
+                                <h3 style="margin:22px 0 10px 0;font-size:16px;font-weight:700;color:#1f2937;">Joining Details</h3>
+                                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #0b3a4a;border-radius:6px;margin:0 0 22px 0;">
                                     <tr>
-                                        <td>
-                                            <ul style="margin:0;padding:0 0 0 20px;color:#334155;font-size:15px;line-height:1.8;">
-                                                <li style="margin-bottom:8px;"><strong>Joining Date:</strong> {{candidate.joining_date}}</li>
-                                                <li style="margin-bottom:8px;"><strong>Reporting Time:</strong> {{reporting_time}}</li>
-                                                <li style="margin-bottom:0;"><strong>HR Contact for Assistance:</strong> {{hr_contact_details}}</li>
+                                        <td style="padding:14px 18px;">
+                                            <ul style="margin:0;padding:0 0 0 18px;color:#334155;font-size:14.5px;line-height:1.75;">
+                                                <li style="margin-bottom:6px;"><strong>Work Mode:</strong> Remote (Work From Home)</li>
+                                                <li style="margin-bottom:6px;"><strong>DOJ:</strong> {{formatted_doj}}</li>
+                                                <li style="margin-bottom:6px;"><strong>Reporting Time:</strong> {{reporting_time}}</li>
+                                                <li style="margin-bottom:0;"><strong>Point of Contact:</strong> {{hr_contact_details}}</li>
                                             </ul>
                                         </td>
                                     </tr>
                                 </table>
 
-                                <p style="margin:0 0 16px 0;">You will receive information regarding your system access, onboarding sessions, team introductions, and other resources shortly.</p>
-                                <p style="margin:0 0 16px 0;">Although you will be working remotely, we are committed to ensuring you feel connected, supported, and engaged from day one.</p>
-                                <p style="margin:0 0 24px 0;">We look forward to your contributions and wish you great success at Knowcraft Analytics.</p>
-                                <br>
-                                <p style="margin:20px 0 4px 0;color:#555555;">Warm Regards,</p>
-                                <p style="margin:0;font-weight:700;color:#1f2937;">Team HR</p>
-                                <p style="margin:4px 0 0 0;color:#555555;font-size:14px;font-weight:600;">Knowcraft Analytics Private Limited.</p>
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">Life at Knowcraft &ndash; What We Value</h3>
+                                <p style="margin:0 0 8px 0;">At Knowcraft, our culture is built on:</p>
+                                <ul style="margin:0 0 14px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;"><strong>Ownership &amp; Accountability</strong> &ndash; We trust you to take charge of your work</li>
+                                    <li style="margin-bottom:4px;"><strong>Continuous Learning</strong> &ndash; Curiosity and growth are part of our everyday</li>
+                                    <li style="margin-bottom:4px;"><strong>Collaboration</strong> &ndash; Great ideas come from working together</li>
+                                    <li style="margin-bottom:0;"><strong>Integrity &amp; Respect</strong> &ndash; We value transparency and people-first thinking</li>
+                                </ul>
+                                <p style="margin:0 0 22px 0;">We believe in creating an environment where you can <strong>learn, contribute, and thrive.</strong></p>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">What to Expect on Your First Day</h3>
+                                <p style="margin:0 0 8px 0;">Your first day is all about getting you settled in:</p>
+                                <ul style="margin:0 0 12px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;">A warm welcome and introduction to the team</li>
+                                    <li style="margin-bottom:4px;">A quick walkthrough of our company, processes, and tools</li>
+                                    <li style="margin-bottom:4px;">Assistance with documentation and formalities</li>
+                                    <li style="margin-bottom:4px;">Setting up your remote workspace and system access</li>
+                                    <li style="margin-bottom:0;">An overview of your role and initial expectations</li>
+                                </ul>
+                                <p style="margin:0 0 22px 0;">Don&#8217;t worry &mdash; you won&#8217;t be expected to know everything on day one. We&#8217;re here to support you every step of the way.</p>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">A Few Friendly Tips</h3>
+                                <ul style="margin:0 0 22px 0;padding:0 0 0 22px;color:#333333;font-size:15px;line-height:1.7;">
+                                    <li style="margin-bottom:4px;">Come with an open mind and questions &mdash; curiosity is always welcome</li>
+                                    <li style="margin-bottom:4px;">Take your time to absorb the new environment</li>
+                                    <li style="margin-bottom:0;">Don&#8217;t hesitate to reach out &mdash; everyone here is happy to help</li>
+                                </ul>
+
+                                <h3 style="margin:22px 0 8px 0;font-size:16px;font-weight:700;color:#1f2937;">A Thought to Start With</h3>
+                                <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 22px 0;background-color:#f3f7f8;border-left:3px solid #0b3a4a;">
+                                    <tr>
+                                        <td style="padding:12px 16px;font-size:15px;color:#123d4b;font-style:italic;line-height:1.6;">
+                                            &#8220;Great journeys begin with a single step &mdash; and we&#8217;re glad you&#8217;re taking that step with us.&#8221;
+                                        </td>
+                                    </tr>
+                                </table>
+
+                                <p style="margin:0 0 14px 0;">If you have any questions before your joining day, feel free to reach out. We&#8217;re happy to assist.</p>
+                                <p style="margin:0 0 24px 0;">Looking forward to meeting you and kicking off this exciting journey together!</p>
+
+                                <p style="margin:20px 0 4px 0;color:#333333;">Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">{{hr_signoff_name}}</p>
                             </td>
                         </tr>
                         <tr>
-                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
-                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            <td style="background:#f8fafc;padding:16px 36px;text-align:center;font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                &copy; 2026 Knowcraft Analytics Private Limited &bull; Confidential
                             </td>
                         </tr>
                     </table>
@@ -1172,6 +1261,75 @@ HTML_TEMPLATES = {
                     <img src="https://hireprostorage.blob.core.windows.net/media/4.3 Email Body-POSH.jpg"
                          alt="POSH Policy"
                          style="width:100%;max-width:650px;height:auto;display:block;border:0;">
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+""",
+
+    "day0_candidate_welcome": f"""
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Welcome Aboard - Knowcraft Analytics</title>
+    </head>
+    <body style="margin:0;padding:0;background-color:#f3f5f7;font-family:Cambria,Georgia,'Times New Roman',serif;color:#111111;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background-color:#f3f5f7;">
+            <tr>
+                <td align="center" style="padding:24px 12px;">
+                    <table role="presentation" width="640" border="0" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;border-collapse:collapse;background-color:#ffffff;border:1px solid #e2e8f0;">
+                        <!-- Top-right Knowcraft logo -->
+                        <tr>
+                            <td align="right" style="padding:26px 34px 14px 34px;">
+                                <img src="https://hrmsknowcraftstorage.blob.core.windows.net/media/static/Knowcraft-Analytics.png"
+                                     alt="Knowcraft Analytics" width="240"
+                                     style="display:block;width:240px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;">
+                            </td>
+                        </tr>
+                        <!-- Left-aligned heading -->
+                        <tr>
+                            <td align="left" style="padding:6px 40px 10px 44px;text-align:left;">
+                                <p style="margin:0;font-family:Cambria,Georgia,'Times New Roman',serif;color:#111111;font-size:18px;line-height:24px;font-weight:bold;">Welcome Aboard!</p>
+                            </td>
+                        </tr>
+                        <!-- Left-aligned small framed candidate photo -->
+                        <tr>
+                            <td align="left" style="padding:0 40px 22px 54px;text-align:left;">
+                                {{candidate_photo_block}}
+                            </td>
+                        </tr>
+                        <!-- Two-column body: huge vertical WELCOME bar on left + message on right -->
+                        <tr>
+                            <td style="padding:0 36px 36px 26px;">
+                                <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                                    <tr>
+                                        <td width="58" bgcolor="#0a2f40" valign="middle" align="center"
+                                            style="width:58px;background-color:#0a2f40;vertical-align:middle;text-align:center;padding:0;">
+                                            <img src="https://hrmsknowcraftstorage.blob.core.windows.net/media/static/welcome_sidebar.png"
+                                                 alt="WELCOME" width="58" height="320"
+                                                 style="display:block;width:58px;height:auto;border:0;outline:none;text-decoration:none;">
+                                        </td>
+                                        <td valign="top"
+                                            style="vertical-align:top;padding:2px 0 2px 22px;font-family:Cambria,Georgia,'Times New Roman',serif;font-size:15px;line-height:1.58;color:#111111;text-align:left;">
+                                            <p style="margin:0 0 14px 0;">Knowcraft is pleased to announce a new addition in our team: <strong>{{candidate.candidate_name}}</strong> as a <strong>&#8220;{{designation}}&#8221;</strong>.</p>
+                                            <p style="margin:0 0 14px 0;">{{experience_line}}</p>
+                                            <p style="margin:0 0 14px 0;">On a personal front {{personal_line}}</p>
+                                            <p style="margin:0 0 14px 0;">{{reach_pronoun}} can be reached at: <a href="mailto:{{work_email}}" style="color:#549C9A;text-decoration:underline;">{{work_email}}</a>{{location_line}}</p>
+                                            <p style="margin:0 0 16px 0;">On behalf of the Knowcraft family, let us extend a warm welcome and wish {{object_pronoun}} a long and mutually rewarding relationship.</p>
+                                            <p style="margin:0;color:#111111;line-height:1.45;">Best Regards,<br>Human Resources Team</p>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td align="center" style="padding:14px 20px;background-color:#eef2f4;border-top:1px solid #dfe5e8;color:#647078;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;">
+                                &copy; 2026 Knowcraft Analytics Private Limited
+                            </td>
+                        </tr>
+                    </table>
                 </td>
             </tr>
         </table>
@@ -3005,6 +3163,99 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
     </body>
     </html>
     """,
+
+    "annexure_approved": f"""
+    <html>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+            <tr>
+                <td align="center" style="padding:30px 15px;">
+                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                        <tr>
+                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
+                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            </td>
+                        </tr>
+                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
+                        <tr>
+                            <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
+                                <h2 style="margin:0 0 22px 0;color:#10b981;font-size:24px;font-weight:600;">Salary Annexure Approved by Candidate</h2>
+                                <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed and approved the Salary Annexure (v{{version}}).</p>
+                                <p style="margin:0 0 16px 0;">All terms have been accepted. You may now proceed with generating the final Offer Letter and completing the onboarding process.</p>
+                                <table border="0" cellpadding="0" cellspacing="0" style="width:100%;background-color:#f0fdf4;border:1px solid #86efac;border-radius:6px;margin:16px 0;">
+                                    <tr>
+                                        <td style="padding:12px 16px;">
+                                            <strong>Effective From:</strong> {{formatted_effective_from}}<br>
+                                            <strong>CTC (Annual):</strong> ₹{{annexure_ctc_annual}}
+                                        </td>
+                                    </tr>
+                                </table>
+                                <p style="margin:25px 0 30px 0;text-align:center;">
+                                    <a href="{{FRONTEND_URL}}/onboarding/task-list/{{candidate_id}}" 
+                                       style="background-color:#10b981;color:#ffffff;padding:14px 32px;text-decoration:none;border-radius:6px;font-weight:600;font-size:16px;display:inline-block;">Open in HRMS &amp; Generate Offer</a>
+                                </p>
+                                <br>
+                                <p style="margin:20px 0 6px 0;color:#555555;">Warm Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">Team – HR</p>
+                                <p style="margin:4px 0 0 0;color:#555555;font-weight:700;">Knowcraft Analytics Private Limited.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+""",
+
+    "annexure_rejected": f"""
+    <html>
+    <body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;">
+        <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:0 auto;background-color:#f4f4f7;">
+            <tr>
+                <td align="center" style="padding:30px 15px;">
+                    <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#ffffff;border:1px solid #e0e3e9;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+                        <tr>
+                            <td align="center" style="padding:40px 30px 25px 30px;background:#ffffff;">
+                                <img src="https://hireprostorage.blob.core.windows.net/media/knowcraft_logo.png" alt="Knowcraft Analytics" style="max-width:280px;height:auto;display:block;margin:0 auto;">
+                            </td>
+                        </tr>
+                        <tr><td style="padding:0 40px;"><hr style="border:0;border-top:1px solid #f0f2f7;margin:0;"></td></tr>
+                        <tr>
+                            <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
+                                <h2 style="margin:0 0 22px 0;color:#ef4444;font-size:24px;font-weight:600;">Salary Annexure Rejected by Candidate</h2>
+                                <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed the Salary Annexure (v{{version}}) and has <strong>rejected</strong> it.</p>
+                                <p style="margin:0 0 16px 0;color:#b91c1c;"><strong>Rejection Reason:</strong> {{rejection_reason}}</p>
+                                <p style="margin:0 0 16px 0;">Please review the candidate's feedback, update the annexure accordingly, save a new revision, and resend it to the candidate for approval.</p>
+                                <p style="margin:25px 0 30px 0;text-align:center;">
+                                    <a href="{{FRONTEND_URL}}/onboarding/task-list/{{candidate_id}}" 
+                                       style="background-color:#ef4444;color:#ffffff;padding:14px 32px;text-decoration:none;border-radius:6px;font-weight:600;font-size:16px;display:inline-block;">Review &amp; Revise Annexure</a>
+                                </p>
+                                <br>
+                                <p style="margin:20px 0 6px 0;color:#555555;">Warm Regards,</p>
+                                <p style="margin:0;font-weight:700;color:#1f2937;">Team – HR</p>
+                                <p style="margin:4px 0 0 0;color:#555555;font-weight:700;">Knowcraft Analytics Private Limited.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <td style="background:#f8fafc;padding:18px 40px;text-align:center;font-size:13px;color:#64748b;border-top:1px solid #e2e8f0;">
+                                © 2026 Knowcraft Analytics Private Limited • Confidential
+                            </td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        </table>
+    </body>
+    </html>
+""",
 
     # ── Gap 9: Missing post-joining internal notification templates ──────────
 

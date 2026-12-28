@@ -1,5 +1,5 @@
 cancel_online_interview_text = """Dear {candidate.candidate_name},
-We regret to inform you that your {candidate.round_name} interview for the position of {candidate.job.mrf.designation.name} scheduled at {candidate.interview_scheduled_at} has been cancelled.
+We regret to inform you that your {candidate.round_name} interview for the position of {candidate.job.mrf.designation.name} scheduled at {start_str} has been cancelled.
 
 Please reach out to the HR team for any questions or next steps.
 
@@ -15,7 +15,7 @@ cancel_online_interview_template = """<html>
                     <tr><td style="padding:35px;color:#333;">
                         <h2>Interview Cancelled — {candidate.round_name}</h2>
                         <p>Dear {candidate.candidate_name},</p>
-                        <p>We regret to inform you that your interview for <strong>{candidate.job.mrf.designation.name}</strong> scheduled at <strong>{candidate.interview_scheduled_at}</strong> has been cancelled.</p>
+                        <p>We regret to inform you that your interview for <strong>{candidate.job.mrf.designation.name}</strong> scheduled at <strong>{start_str}</strong> has been cancelled.</p>
                         <p>Please contact HR for next steps.</p>
                         <br>
                         <p>Warm regards,<br>Team-HR, Knowcraft Analytics</p>
@@ -30,7 +30,7 @@ cancel_offline_interview_text = """Dear {booking.interviewer.name},
 
 The interview for {candidate.candidate_name} ({candidate.job.mrf.designation.name}) has been cancelled.
 
-📅 Previously Scheduled: {candidate.interview_scheduled_at}
+📅 Previously Scheduled: {start_str}
 📍 Location: {location_str}
 
 Warm Regards,
@@ -64,7 +64,7 @@ cancel_offline_interview_template = """
                                 <table style="margin:20px 0;">
                                     <tr>
                                         <td><b>📅 Time:</b></td>
-                                        <td>{candidate.interview_scheduled_at}</td>
+                                        <td>{start_str}</td>
                                     </tr>
                                     <tr>
                                         <td><b>📍 Location:</b></td>
@@ -290,7 +290,7 @@ cancel_offline_interview_candidate_template = """
                                 <table style="margin:20px 0;">
                                     <tr>
                                         <td><b>📅 Time:</b></td>
-                                        <td>{candidate.interview_scheduled_at}</td>
+                                        <td>{start_str}</td>
                                     </tr>
                                     <tr>
                                         <td><b>📍 Location:</b></td>
@@ -316,7 +316,7 @@ cancel_offline_interview_candidate_text = """Dear {candidate.candidate_name},
 
 We regret to inform you that your {candidate.round_name} interview for the position of {candidate.job.mrf.designation.name} has been cancelled.
 
-📅 Scheduled Time: {candidate.interview_scheduled_at}
+📅 Scheduled Time: {start_str}
 📍 Location: {location_str}
 
 If applicable, we will inform you of the next steps.
@@ -356,7 +356,7 @@ attendees_update_template = """
                                     <table style="margin:20px 0;">
                                         <tr>
                                             <td><b>📅 Time:</b></td>
-                                            <td>{candidate.interview_scheduled_at}</td>
+                                            <td>{start_str}</td>
                                         </tr>
                                         <tr>
                                             <td><b>📍 Location:</b></td>
@@ -383,7 +383,7 @@ attendees_update_text = """Dear {extra.name},
 
 You have been added to the interview panel for {candidate.candidate_name} ({candidate.job.mrf.designation.name}).
 
-📅 Date & Time: {candidate.interview_scheduled_at}
+📅 Date & Time: {start_str}
 📍 Location: {location_str}
 
 Google Map Link:
@@ -396,7 +396,7 @@ attendees_update_online_text = """Dear {extra.name},
 
 You have been added to the interview panel for {candidate.candidate_name} ({candidate.job.mrf.designation.name}).
 
-📅 Date & Time: {candidate.interview_scheduled_at}
+📅 Date & Time: {start_str}
 
 Join Link:
 {booking.meeting_link}
@@ -435,7 +435,7 @@ attendees_update_online_template = """
                                 <table style="margin:20px 0;">
                                     <tr>
                                         <td><b>📅 Time:</b></td>
-                                        <td>{candidate.interview_scheduled_at}</td>
+                                        <td>{start_str}</td>
                                     </tr>
                                 </table>
 
@@ -465,7 +465,7 @@ attendees_update_online_template = """
 attendees_update_interviewer_text = """Dear {booking.interviewer.name},
 The attendee list for the interview with {candidate.candidate_name} has been updated.
 
-📅 Date & Time: {candidate.interview_scheduled_at}
+📅 Date & Time: {start_str}
 📍 Location: {location_str}
 
 Warm Regards,
@@ -499,7 +499,7 @@ attendees_update_interviewer_template = """
                                     <table style="margin:20px 0;">
                                         <tr>
                                             <td><b>📅 Time:</b></td>
-                                            <td>{candidate.interview_scheduled_at}</td>
+                                            <td>{start_str}</td>
                                         </tr>
                                         <tr>
                                             <td><b>📍 Location:</b></td>
@@ -660,7 +660,7 @@ cancel_offline_interview_extra_text = """Dear {extra.name},
 
 The interview for {candidate.candidate_name} ({candidate.job.mrf.designation.name}) has been cancelled.
 
-📅 Scheduled Time: {candidate.interview_scheduled_at}
+📅 Scheduled Time: {start_str}
 📍 Location: {location_str}
 
 Warm Regards,
@@ -694,7 +694,7 @@ cancel_offline_interview_extra_template = """
                                 <table style="margin:20px 0;">
                                     <tr>
                                         <td><b>📅 Time:</b></td>
-                                        <td>{candidate.interview_scheduled_at}</td>
+                                        <td>{start_str}</td>
                                     </tr>
                                     <tr>
                                         <td><b>📍 Location:</b></td>
@@ -721,7 +721,7 @@ cancel_online_interview_extra_text = """Dear {extra.name},
 
 The interview for {candidate.candidate_name} ({candidate.job.mrf.designation.name}) has been cancelled.
 
-📅 Scheduled Time: {candidate.interview_scheduled_at}
+📅 Scheduled Time: {start_str}
 
 Warm Regards,
 Team – HR"""
@@ -754,7 +754,7 @@ cancel_online_interview_extra_template = """
                                 <table style="margin:20px 0;">
                                     <tr>
                                         <td><b>📅 Time:</b></td>
-                                        <td>{candidate.interview_scheduled_at}</td>
+                                        <td>{start_str}</td>
                                     </tr>
                                 </table>
 

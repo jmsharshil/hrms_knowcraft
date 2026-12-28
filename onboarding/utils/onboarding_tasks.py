@@ -14,6 +14,7 @@ from .notifications import (
     resolve_welcome_office_address,
     resolve_welcome_work_type,
     send_welcome_email,
+    send_day0_candidate_welcome_email,
 )
 from .task_generation import create_milestone_tasks, create_task
 from .esign_tasks import generate_esign_documents, send_documents_for_esign, send_esign_reminders
@@ -119,7 +120,7 @@ def remind_call_owners_for_missing_materials(now=None, candidate=None):
             event="onboarding_call_material_reminder",
             email_type="internal",
             candidate=call.job_application,
-            use_default_cc=False,
+            use_default_cc=True,
         )
 
 
@@ -378,6 +379,30 @@ def daily_onboarding_check():
                 app.is_joining_day_manager_email_sent = True
                 app.save(update_fields=['is_joining_day_manager_email_sent'])
 
+        # ── DOJ 0 — Day 0 candidate welcome (photo + work email; CC kall@knowcraft.in) ──
+        if days_until_joining <= 0:
+            try:
+                from onboarding.models import EmailLog
+                already_sent = EmailLog.objects.filter(
+                    candidate=app,
+                    subject__icontains="Welcome Aboard",
+                    status__in=["sent", "skipped"],
+                ).exists()
+            except Exception:
+                already_sent = False
+            if not already_sent:
+                logger.info(f"DOJ 0 for candidate {app.candidate_name}. Sending Day 0 candidate welcome email.")
+                try:
+                    send_day0_candidate_welcome_email(app, cc=["k-all@knowcraft.in"])
+                except Exception as e:
+                    logger.exception(f"Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
+
+            try:
+                from .lms import create_lms_user
+                create_lms_user(app)
+            except Exception as e:
+                logger.exception(f"Failed to create LMS user for {app.candidate_name}: {e}")
+
         # ── DOJ - 15 Days ───────────────────────────────────────
         if days_until_joining <= 15 and not getattr(app, 'is_doj_minus_15_triggered', False) and app.status != "joined":
             logger.info(f"DOJ - 15 for candidate {app.candidate_name}. Updating ME ticket.")
@@ -446,14 +471,15 @@ def daily_onboarding_check():
 
             if (app.status == "joined" or is_debug) and not getattr(app, 'is_esign_packet_generated', False):
                 logger.info(f"DOJ 0 for candidate {app.candidate_name}. Generating esign doc records.")
-                generate_esign_documents(app)
+                generate_esign_documents(app, auto_send_statutory=False)
                 # app.is_esign_packet_generated = True
-                # app.save(update_fields=['is_esign_packet_generated'])
+                # if hasattr(app, 'save'):
+                #     app.save(update_fields=['is_esign_packet_generated'])
 
-            # Always attempt sending — catches docs HR uploaded after DOJ 0 fired.
-            # In debug mode we skip the real Zoho API call.
+            # Always attempt sending — catches docs HR uploaded after DOJ 0 fired
+            # and any queued statutory docs. In debug mode we skip real Zoho calls.
             if getattr(app, 'is_esign_packet_generated', False) and not is_debug:
-                send_documents_for_esign(app)
+                send_documents_for_esign(app, auto_send_statutory=False)
 
             app.is_doj_0_triggered = True
             app.save(update_fields=['is_doj_0_triggered'])
@@ -741,13 +767,14 @@ def run_onboarding_check_for_candidate(app):
 
         if (app.status == "joined" or is_debug) and not getattr(app, 'is_esign_packet_generated', False):
             logger.info(f"[ADMIN ACTION] DOJ 0 for {app.candidate_name}. Generating esign doc records.")
-            generate_esign_documents(app)
+            generate_esign_documents(app, auto_send_statutory=False)
             # app.is_esign_packet_generated = True
-            # app.save(update_fields=['is_esign_packet_generated'])
+            # if hasattr(app, 'save'):
+            #     app.save(update_fields=['is_esign_packet_generated'])
             # create_milestone_tasks(app, "DOJ_0_DOCS", joining_date)
 
         if getattr(app, 'is_esign_packet_generated', False) and not is_debug:
-            send_documents_for_esign(app)
+            send_documents_for_esign(app, auto_send_statutory=False)
 
         # Send joining-day manager notification email to candidate
         if not getattr(app, 'is_joining_day_manager_email_sent', False):
@@ -755,6 +782,29 @@ def run_onboarding_check_for_candidate(app):
             if send_joining_day_manager_email(app):
                 app.is_joining_day_manager_email_sent = True
                 app.save(update_fields=['is_joining_day_manager_email_sent'])
+
+        # ── DOJ 0 — Day 0 candidate welcome (photo + work email; CC k-all@knowcraft.in) ──
+        try:
+            from onboarding.models import EmailLog
+            already_sent = EmailLog.objects.filter(
+                candidate=app,
+                subject__icontains="Welcome Aboard",
+                status__in=["sent", "skipped"],
+            ).exists()
+        except Exception:
+            already_sent = False
+        if not already_sent:
+            logger.info(f"[ADMIN ACTION] DOJ 0 for {app.candidate_name}. Sending Day 0 candidate welcome email.")
+            try:
+                send_day0_candidate_welcome_email(app, cc=["k-all@knowcraft.in"])
+            except Exception as e:
+                logger.exception(f"[ADMIN ACTION] Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
+
+        try:
+            from .lms import create_lms_user
+            create_lms_user(app)
+        except Exception as e:
+            logger.exception(f"[ADMIN ACTION] Failed to create LMS user for {app.candidate_name}: {e}")
 
         app.is_doj_0_triggered = True
         app.save(update_fields=['is_doj_0_triggered'])

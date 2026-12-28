@@ -34,6 +34,7 @@ urlpatterns = [
     path('api/bgv/', include('bgv.urls')),
     path('api/audit-logs/', include('auditlog.urls')),
     path('api/scheduler/', include('scheduler.urls')),
+    path('api/wasender/', include('wasender.urls')),
 ]
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Reconnect WhatsApp</title>
+<style>body{font-family:Arial,sans-serif;background:#f3f4f6;margin:0;padding:32px;color:#111827}.card{max-width:520px;margin:5vh auto;background:white;border-radius:14px;padding:28px;box-shadow:0 8px 30px #0001;text-align:center}button{background:#166534;color:white;border:0;padding:13px 22px;border-radius:8px;font-size:16px;cursor:pointer}button:disabled{opacity:.6;cursor:wait}#qr{max-width:280px;width:100%;margin:20px auto;display:none}#message{margin:18px 0;color:#374151}.muted{color:#6b7280;font-size:14px}</style></head>
+<body><main class="card"><h1>Reconnect WhatsApp</h1><p>This page will securely initiate the Wasender session connection.</p><button id="start">Generate connection QR code</button><p id="message" role="status"></p><img id="qr" alt="WhatsApp connection QR code"><p class="muted">On your phone, open WhatsApp → Linked devices → Link a device, then scan this QR code.</p></main>
+<script>
+const token = "{{ token|escapejs }}";
+const start = document.getElementById('start'), message = document.getElementById('message'), qr = document.getElementById('qr');
+let poller;
+async function checkStatus(){try{const r=await fetch(`/api/wasender/reconnect/${encodeURIComponent(token)}/status/`);const d=await r.json();if(d.connected){message.textContent='WhatsApp is connected successfully. You can close this page.';qr.style.display='none';start.style.display='none';clearInterval(poller);}else if(d.status && d.status!=='unknown'){message.textContent=`Current status: ${d.status.replaceAll('_',' ')}. Waiting for you to scan the QR code...`;}}catch(e){}}
+start.addEventListener('click', async()=>{start.disabled=true;message.textContent='Requesting a fresh QR code...';try{const r=await fetch(`/api/wasender/reconnect/${encodeURIComponent(token)}/start/`,{method:'POST',headers:{'X-CSRFToken':'{{ csrf_token }}'}});const d=await r.json();if(!r.ok)throw new Error(d.detail||'Could not generate QR code');qr.src=d.qr_image;qr.style.display='block';message.textContent=d.message||'Scan the QR code with WhatsApp.';poller=setInterval(checkStatus,5000);checkStatus();}catch(e){message.textContent=e.message;}finally{start.disabled=false;}});
+</script></body></html>
