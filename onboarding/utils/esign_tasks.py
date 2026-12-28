@@ -79,6 +79,10 @@ def generate_esign_documents(app, auto_send_statutory=True):
     are missing, returns ready_fallback + creates HR task; non-statutory
     documents stay 'pending' with an HR upload task until uploaded.
     """
+    from django.conf import settings
+    if not getattr(settings, "AUTO_SEND_ESIGN_TO_ZOHO", False):
+        auto_send_statutory = False
+
     it_asset_meta = {}
     if app.it_ticket_ref:
         try:
@@ -169,6 +173,14 @@ def send_documents_for_esign(app, auto_send_statutory=True):
       - When auto_send_statutory=False (used by scheduled DOJ checks), only manually
         uploaded 'ready' documents are dispatched; pending tasks are left untouched.
     """
+    from django.conf import settings
+    if not getattr(settings, "AUTO_SEND_ESIGN_TO_ZOHO", False):
+        logger.info(
+            "AUTO_SEND_ESIGN_TO_ZOHO is disabled. Skipping automatic Zoho Sign dispatch for %s.",
+            app.candidate_name,
+        )
+        return 0
+
     from .zoho_sign import send_statutory_document_to_zoho
 
     sent_count = 0

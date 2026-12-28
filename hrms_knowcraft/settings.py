@@ -410,3 +410,6 @@ LMS_BASE_URL = os.environ.get(
     "https://lmsknowcraft-atc7dfbkedbrhac4.centralindia-01.azurewebsites.net",
 ).rstrip("/")
 LMS_AUTH_TOKEN = os.environ.get("LMS_AUTH_TOKEN","test-token")
+
+# Temporarily pause automatic e-sign document dispatch to Zoho Sign
+AUTO_SEND_ESIGN_TO_ZOHO = os.environ.get("AUTO_SEND_ESIGN_TO_ZOHO", "false").strip().lower() in {"1", "true", "yes", "on"}
