@@ -397,11 +397,11 @@ def daily_onboarding_check():
                 except Exception as e:
                     logger.exception(f"Failed to send Day 0 candidate welcome for {app.candidate_name}: {e}")
 
-            try:
-                from .lms import create_lms_user
-                create_lms_user(app)
-            except Exception as e:
-                logger.exception(f"Failed to create LMS user for {app.candidate_name}: {e}")
+            # try:
+            #     from .lms import create_lms_user
+            #     create_lms_user(app)
+            # except Exception as e:
+            #     logger.exception(f"Failed to create LMS user for {app.candidate_name}: {e}")
 
         # ── DOJ - 15 Days ───────────────────────────────────────
         if days_until_joining <= 15 and not getattr(app, 'is_doj_minus_15_triggered', False) and app.status != "joined":
