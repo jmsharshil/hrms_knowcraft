@@ -485,7 +485,14 @@ class UpdatestatusAPI(APIView):
                     if getattr(request, "user", None) and getattr(request.user, "is_authenticated", False)
                     else None
                 )
-                if annexure and annexure.status in ["draft", "sent", "rejected"]:
+                if annexure is None:
+                    # Legacy manual-upload flow (no SalaryAnnexure record): advance to offer_pending
+                    # only when the salary annexure file is uploaded in joining documents.
+                    # New v2 flow is unaffected.
+                    docs = getattr(application, "documents", None)
+                    if docs and getattr(docs, "salary_annexure", None):
+                        automation_engine(application, application.status, "offer_pending")
+                elif annexure.status in ["draft", "sent", "rejected"]:
                     annexure.status = "approved"
                     if auth_user is not None:
                         annexure.reviewed_by = auth_user
@@ -742,14 +749,18 @@ def evaluate_documents(application):
     elif application.status == "salary_annexure_review" and getattr(docs,'joining_docs_status') == 'approved':
             docs.annexure_approved_at = timezone.now()
             docs.save()
-            # Do not auto-approve annexure or auto-send offer from joining_docs alone.
-            # Annexure approval is: HR review (status unchanged) → candidate portal approve → status approved.
-            # Offer is sent only via Offer Letter V2 APIs.
-            logger.info(
-                "Joining docs approved for %s while in salary_annexure_review; "
-                "skipping auto annexure/offer dispatch.",
-                application.id,
-            )
+            # Legacy manual-upload flow: if salary_annexure is uploaded in joining_docs
+            # and no v2 SalaryAnnexure record exists, advance to offer_pending.
+            # New v2 flow (with SalaryAnnexure record) is completely unchanged.
+            has_v2_annexure = getattr(application, "salary_annexure", None) is not None
+            if not has_v2_annexure and getattr(docs, "salary_annexure", None):
+                automation_engine(application, application.status, "offer_pending")
+            else:
+                logger.info(
+                    "Joining docs approved for %s while in salary_annexure_review; "
+                    "skipping auto annexure/offer dispatch.",
+                    application.id,
+                )
     elif application.status == "salary_annexure_review" and getattr(docs,'joining_docs_status') not in  ['approved','pending']:
             docs.annexure_rejection_at = timezone.now()
             docs.save()
