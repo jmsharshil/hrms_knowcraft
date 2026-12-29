@@ -262,7 +262,9 @@ class SalaryAnnexureSerializer(serializers.ModelSerializer):
         # update annexure fields
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
-        if not getattr(instance, "grade", None) and getattr(instance, "ctc_annual", None) is not None:
+        if "grade" not in validated_data and "ctc_annual" in validated_data and getattr(instance, "ctc_annual", None) is not None:
+            instance.grade = resolve_grade_from_ctc(instance.ctc_annual)
+        elif not getattr(instance, "grade", None) and getattr(instance, "ctc_annual", None) is not None:
             instance.grade = resolve_grade_from_ctc(instance.ctc_annual)
 
         if reopened_from_approved:
