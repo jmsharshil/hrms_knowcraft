@@ -131,19 +131,19 @@ class SalaryAnnexureHistoryAdmin(admin.ModelAdmin):
     list_display = (
         'id',
         'get_candidate_name',
-        'status',
-        'created_by',
+        'action',
+        'performed_by',
         'created_at',
     )
     search_fields = (
-        'job_application__candidate_name',
-        'job_application__candidate_email',
-        'created_by__email',
-        'created_by__name',
+        'annexure__job_application__candidate_name',
+        'annexure__job_application__candidate_email',
+        'performed_by__email',
+        'performed_by__name',
     )
     list_filter = (
-        'status',
-        'created_by',
+        'action',
+        'performed_by',
         'created_at',
     )
     date_hierarchy = 'created_at'
@@ -152,9 +152,9 @@ class SalaryAnnexureHistoryAdmin(admin.ModelAdmin):
     list_per_page = 50
 
     def get_candidate_name(self, obj):
-        return obj.job_application.candidate_name if obj.job_application else ''
+        return obj.annexure.job_application.candidate_name if obj.annexure and obj.annexure.job_application else ''
     get_candidate_name.short_description = 'Candidate Name'
-    get_candidate_name.admin_order_field = 'job_application__candidate_name'
+    get_candidate_name.admin_order_field = 'annexure__job_application__candidate_name'
 
 
 class SalaryComponentAdmin(admin.ModelAdmin):
