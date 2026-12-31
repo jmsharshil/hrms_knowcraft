@@ -2305,6 +2305,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Welcome to Knowcraft!</h2>
                                 <p style="margin:0 0 16px 0;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">We’re excited to have you join our team and look forward to the energy, ideas, and perspective you’ll bring. Your journey with us begins at our {{location}} office — and we’re here to make your first day comfortable, engaging, and meaningful.</p>
                                 
                                 <h3 style="margin:20px 0 10px 0;color:#1f2937;font-size:18px;">Joining Details</h3>
@@ -2374,6 +2375,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#dc2626;font-size:24px;font-weight:600;">Action Required: Complete Your Onboarding Documents (JMS)</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">Welcome to Knowcraft Analytics! We noticed that your <strong>joining documents are still pending</strong> as per the JMS Onboarding Form.</p>
                                 <p style="margin:0 0 16px 0;">To activate your account, enable payroll, and complete IT setup, please upload the required documents immediately using the link below.</p>
                                 
@@ -2418,6 +2420,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">30-Day Onboarding Feedback</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">Congratulations on completing your first 30 days at Knowcraft Analytics!</p>
                                 <p style="margin:0 0 16px 0;">As part of our JMS Onboarding process, we value your feedback on orientation, buddy support, role clarity, training effectiveness, team integration, and overall experience.</p>
                                 <p style="margin:25px 0 30px 0;text-align:center;">
@@ -2460,6 +2463,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">90-Day Onboarding Survey</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">Congratulations on reaching your <strong>90-day milestone</strong> at Knowcraft Analytics!</p>
                                 <p style="margin:0 0 16px 0;">Your feedback on role clarity, training, team support, culture, and overall experience is extremely valuable. Please complete our structured 90-Day Survey below (or via the link in your dashboard).</p>
                                 <p style="margin:25px 0 30px 0;text-align:center;">
@@ -2503,6 +2507,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Documents Sent for E-Signature</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">Your statutory onboarding documents have been sent for digital signature via Zoho Sign.</p>
                                 <p style="margin:0 0 16px 0;">Please check your inbox (and spam folder) for an email from Zoho Sign containing the secure signing link. Review the documents carefully and complete the e-signature at your earliest convenience.</p>
                                 <p style="margin:0 0 16px 0;">This step is required to proceed with your joining formalities.</p>
@@ -2541,6 +2546,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#dc2626;font-size:24px;font-weight:600;">Reminder: Pending E-Signatures</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">This is a reminder that the following documents are still pending your digital signature:</p>
                                 <p style="margin:15px 0 25px 0;padding:15px;background:#fef2f2;border-left:4px solid #ef4444;font-family:monospace;color:#b91c1c;">
                                     {{pending_docs}}
@@ -2583,6 +2589,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                 <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                     <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Buddy Assigned</h2>
                     <p style="margin:0 0 16px 0;">Dear Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                     <p style="margin:0 0 16px 0;">Buddies (Technical & Cultural) have been assigned to <strong>{{candidate.candidate_name}}</strong> per the JMS Onboarding Form.</p>
                     <p style="margin:0 0 16px 0;">Please coordinate to ensure the new joiner receives proper guidance on tools, processes, team culture, and role expectations during the first 30/45/90 days.</p>
                     <br>
@@ -3013,6 +3020,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                     45-Day Check-In Call Not Scheduled
                                 </h2>
                                 <p style="margin:0 0 16px 0;">Dear Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">
                                     <strong>5 reminders</strong> have been sent to HR to schedule the
                                     <strong>45-Day Check-In Call</strong> for candidate
@@ -3072,6 +3080,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                                     90-Day Final Review Call Not Scheduled
                                 </h2>
                                 <p style="margin:0 0 16px 0;">Dear Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">
                                     <strong>5 reminders</strong> have been sent to HR to schedule the
                                     <strong>90-Day Final Review Call</strong> for candidate
@@ -3181,6 +3190,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#10b981;font-size:24px;font-weight:600;">Salary Annexure Approved by Candidate</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed and approved the Salary Annexure (v{{version}}).</p>
                                 <p style="margin:0 0 16px 0;">All terms have been accepted. You may now proceed with generating the final Offer Letter and completing the onboarding process.</p>
                                 <table border="0" cellpadding="0" cellspacing="0" style="width:100%;background-color:#f0fdf4;border:1px solid #86efac;border-radius:6px;margin:16px 0;">
@@ -3231,6 +3241,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#ef4444;font-size:24px;font-weight:600;">Salary Annexure Rejected by Candidate</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{prepared_by}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">The candidate <strong>{{candidate_name}}</strong> has reviewed the Salary Annexure (v{{version}}) and has <strong>rejected</strong> it.</p>
                                 <p style="margin:0 0 16px 0;color:#b91c1c;"><strong>Rejection Reason:</strong> {{rejection_reason}}</p>
                                 <p style="margin:0 0 16px 0;">Please review the candidate's feedback, update the annexure accordingly, save a new revision, and resend it to the candidate for approval.</p>
@@ -3539,6 +3550,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">30-Day HOD Satisfaction Survey (Senior)</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{reciever_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;"><strong>{{candidate.candidate_name}}</strong> has completed their first 30 days at Knowcraft Analytics.</p>
                                 <p style="margin:0 0 16px 0;">As their Head of Department, we'd value your assessment of their leadership, strategic thinking, and overall contribution during this initial period. Please complete the HOD Satisfaction Survey (Senior Level).</p>
                                 <p style="margin:25px 0 30px 0;text-align:center;">
@@ -3581,6 +3593,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                         <tr>
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <p style="margin:0 0 16px 0;">Hi {{reciever_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">You have been assigned as the <strong>{{buddy_type}} Buddy</strong> for our newest team member, <strong>{{candidate.candidate_name}}</strong>. We are excited to have them on board and know you will make their integration seamless and enjoyable.</p>
                                 <p style="margin:0 0 16px 0;">As their {{buddy_type}} Buddy, your role is to be their go-to person for questions, guidance, and support during their initial weeks here.</p>
                                 <p style="margin:0 0 10px 0;"><strong>You can expect to:</strong></p>
@@ -3629,6 +3642,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Welcome to the Buddy Program!</h2>
                                 <p style="margin:0 0 16px 0;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}}</p>
                                 <p style="margin:0 0 16px 0;">On behalf of the entire team, I would like to extend a warm welcome to you as our newest member. We are excited to have you on board and look forward to working together and making your integration into our company a seamless and enjoyable experience.</p>
                                 <p style="margin:0 0 16px 0;">To help you settle in and get acquainted with our company culture, processes, and your role, we have implemented a Buddy Program. The Buddy Program pairs you with an experienced colleague, your "Buddy," who will be your go-to person for any questions, guidance, and support during your initial weeks here.</p>
                                 <p style="margin:0 0 16px 0;">Your Technical Buddy, <strong>{{technical_buddy_name}}</strong> is a seasoned team member who is excited to share his/her knowledge and experiences with you. He / She will help you navigate through your onboarding process, introduce you to other team members, and provide insights into the day-to-day workings of the company.</p>
@@ -3682,6 +3696,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#dc2626;font-size:24px;font-weight:600;">Action Required: Work Email Not Set</h2>
                                 <p style="margin:0 0 16px 0;">Dear {{reciever_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">The work email for <strong>{{candidate.candidate_name}}</strong> has not been configured in the HRMS system yet.</p>
                                 <p style="margin:0 0 16px 0;">A work email is required to:</p>
                                 <ul style="margin:0 0 16px 0;padding-left:20px;">
@@ -3728,6 +3743,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Catch Up Call: {{candidate.candidate_name}}</h2>
                                 <p style="margin:0 0 16px 0;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">This is a gentle reminder to join the catch-up call as per the scheduled time.</p>
                                 <p style="margin:0 0 16px 0;">In case you have any prior commitments or planned leave, please let us know in advance so that we can make the necessary arrangements.</p>
                                 <p style="margin:0 0 16px 0;">Thank you for your cooperation.</p>
@@ -3765,6 +3781,7 @@ HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;">
                                 <h2 style="margin:0 0 22px 0;color:#1f2937;font-size:24px;font-weight:600;">Catch Up Call: {{candidate.candidate_name}}</h2>
                                 <p style="margin:0 0 16px 0;">Hi {{candidate.candidate_name}},</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {{candidate.job.designation.name}} &nbsp;|&nbsp; <strong>Department:</strong> {{candidate.job.department.name}}</p>
                                 <p style="margin:0 0 16px 0;">This is a gentle reminder to join the catch-up call as per the scheduled time.</p>
                                 <p style="margin:0 0 16px 0;">In case you have any prior commitments or planned leave, please let us know in advance so that we can make the necessary arrangements.</p>
                                 <p style="margin:0 0 16px 0;">Thank you for your cooperation.</p>
@@ -3810,6 +3827,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                         <tr>
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;line-height:1.6;">
                                 <p style="margin:0 0 16px 0;font-size:17px;font-weight:600;color:#1f2937;">Dear HR Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {candidate.job.designation.name} &nbsp;|&nbsp; <strong>Department:</strong> {candidate.job.department.name}</p>
                                 <p style="margin:0 0 16px 0;">
                                     The onboarding initiation form for <strong>{candidate.candidate_name}</strong> is currently pending.
                                 </p>
@@ -3860,6 +3878,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                         <tr>
                             <td style="padding:35px 40px 40px 40px;color:#333333;font-size:16px;line-height:1.6;">
                                 <p style="margin:0 0 16px 0;font-size:17px;font-weight:600;color:#1f2937;">Dear IT Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {candidate.job.designation.name} &nbsp;|&nbsp; <strong>Department:</strong> {candidate.job.department.name}</p>
                                 <p style="margin:0 0 16px 0;">
                                     This is an automated notification that the 90-day onboarding period for <strong>{candidate.candidate_name}</strong> has successfully concluded.
                                 </p>
@@ -3904,6 +3923,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
                             <td style="padding:35px 40px 45px 40px;color:#333333;font-size:16px;line-height:1.6;">
                                 <h2 style="margin:0 0 22px 0;color:#b91c1c;font-size:22px;font-weight:700;">⚠️ Action Required: Work Email Missing</h2>
                                 <p style="margin:0 0 16px 0;">Dear HR / IT Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {candidate.job.designation.name} &nbsp;|&nbsp; <strong>Department:</strong> {candidate.job.department.name}</p>
                                 <p style="margin:0 0 16px 0;">This is an automated reminder that the <strong>work email</strong> for the following joiner has <strong>not yet been updated</strong> in the HRMS system:</p>
                                 <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color:#fef2f2;border:1px solid #fecaca;border-radius:8px;margin:16px 0 24px 0;">
                                     <tr>
@@ -4219,6 +4239,7 @@ NOTIFY_INTERNAL_HTML_TEMPLATES.update({
     <body style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;line-height:1.6;">
         <h2 style="color:#b45309;">Action Required: Reporting Manager Not Assigned</h2>
         <p>Dear HR Team,</p>
+                                <p style="margin:0 0 16px 0;font-size:14px;color:#475569;"><strong>Designation:</strong> {candidate.job.designation.name} &nbsp;|&nbsp; <strong>Department:</strong> {candidate.job.department.name}</p>
         <p>A Reporting Manager has not been assigned for this incoming joiner:</p>
         <ul>
             <li><strong>Candidate:</strong> {candidate.candidate_name}</li>
